@@ -1,0 +1,43 @@
+[package]
+name = "scubadive"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Let any vision model operate your desktop, with approvals enforced on your machine."
+license = "Apache-2.0"
+repository = "https://github.com/jaywyawhare/ScubaDive"
+readme = "README.md"
+keywords = ["computer-use", "agent", "automation", "desktop", "llm"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+cpal = "0.18"
+clap = { version = "4.6", features = ["derive", "env"] }
+ctrlc = { version = "3", features = ["termination"] }
+device_query = "4"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts", "x11"] }
+egui_extras = { version = "0.38", default-features = false, features = ["image"] }
+enigo = "0.6.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+keyring = "4.2"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+tempfile = "3"
+xa11y = { version = "0.16", default-features = false }
+xcap = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+enigo = { version = "0.6.1", features = ["wayland"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.25", features = ["elcapitan", "highsierra"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSWorkspace", "libc"] }
+winit = { version = "0.30", default-features = false }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
