@@ -5,6 +5,7 @@ pub mod elements;
 pub mod http;
 pub mod listen;
 pub mod overlay;
+pub mod provider;
 pub mod screen;
 pub mod speech;
 pub mod stop;
