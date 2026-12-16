@@ -1,0 +1,81 @@
+name: CI
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libclang-dev libdbus-1-dev libegl-dev libgbm-dev \
+            libfontconfig1-dev libgl-dev \
+            libpipewire-0.3-dev libwayland-dev libx11-dev libxcb1-dev libxi-dev libxkbcommon-dev \
+            libxrandr-dev libxtst-dev at-spi2-core dbus-x11 gir1.2-gtk-3.0 libxkbcommon-x11-0 \
+            openbox python3-gi xvfb
+      - run: rustup toolchain install stable --profile minimal -c rustfmt -c clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - if: runner.os == 'Linux'
+        run: dbus-run-session -- tests/linux/run.sh x11
+      - if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          mkdir package
+          if [ "$RUNNER_OS" = macOS ]; then
+            for target in aarch64-apple-darwin x86_64-apple-darwin; do
+              rustup target add "$target"
+              cargo build --release --locked --target "$target"
+            done
+            lipo -create target/*-apple-darwin/release/scubadive -output scubadive
+            packaging/macos.sh scubadive package
+            rm scubadive
+            hdiutil create -volname ScubaDive -srcfolder package -format UDZO scubadive-macos.dmg
+          else
+            cargo build --release --locked
+            cp target/release/scubadive package/
+          fi
+          cp README.md LICENSE docs/usage.md package/
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd package && 7z a ../scubadive-windows-x64.zip .)
+          else
+            os=$([ "$RUNNER_OS" = macOS ] && echo macos || echo linux-x64)
+            tar -czf "scubadive-$os.tar.gz" -C package .
+          fi
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: scubadive-*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          path: source
+      - run: |
+          sha256sum scubadive-* > SHA256SUMS
+          sed "s|@REPOSITORY@|$GITHUB_REPOSITORY|" source/packaging/install.sh > install.sh
+      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes scubadive-* SHA256SUMS install.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
