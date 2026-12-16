@@ -6,6 +6,7 @@ pub mod elements;
 pub mod http;
 pub mod instant;
 pub mod listen;
+pub mod mcp;
 pub mod notes;
 pub mod overlay;
 pub mod policy;
