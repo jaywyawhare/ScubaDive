@@ -2,6 +2,7 @@ pub mod action;
 pub mod agent;
 pub mod approval;
 pub mod desktop;
+pub mod dictate;
 pub mod elements;
 pub mod http;
 pub mod instant;
