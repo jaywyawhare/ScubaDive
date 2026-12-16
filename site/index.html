@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScubaDive: next-gen computer use, for all</title>
+<meta name="description" content="Next-gen computer use, for all. Runs on the Claude Code or Codex you already have. Open source, for macOS, Windows and Linux.">
+<meta name="theme-color" content="#1C36E0">
+<meta property="og:title" content="ScubaDive">
+<meta property="og:description" content="Next-gen computer use. For all.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="config.js" defer></script>
+<script src="analytics.js" defer></script>
+<script src="hero.js" defer></script>
+<script src="page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#try">Skip to content</a>
+
+<section class="hero" id="top">
+  <canvas id="sea" aria-hidden="true"></canvas>
+  <header>
+    <a class="brand" href="#top"><img src="icon.svg" alt="" width="36" height="36">ScubaDive</a>
+    <nav aria-label="Main">
+      <a href="#try">Demo</a>
+      <a href="#install">Install</a>
+      <a data-repo hidden>Source</a>
+    </nav>
+  </header>
+  <div class="pitch">
+    <h1>Next-gen computer use. <span>For all.</span></h1>
+    <p>Runs on the Claude Code or Codex you already have. macOS, Windows and Linux.</p>
+    <div class="actions">
+      <a class="button" href="#install">Install</a>
+      <a class="button quiet" href="#try">Try the demo</a>
+    </div>
+  </div>
+</section>
+
+<main>
+<section class="foam" id="try">
+  <div class="wrap">
+    <h2>Try saying no</h2>
+    <p class="lead">Watch the last step.</p>
+    <fieldset id="modes" class="choices">
+      <legend>Ask me before</legend>
+      <label><input type="radio" name="mode" value="each" checked><span>Every action</span></label>
+      <label><input type="radio" name="mode" value="risky"><span>Risky actions</span></label>
+      <label><input type="radio" name="mode" value="auto"><span>Nothing</span></label>
+    </fieldset>
+    <div id="demo" class="desktop">
+      <div class="pill"><img src="icon.svg" alt="" width="26" height="26"><span id="pill-text" role="status">Thinking</span><kbd>esc</kbd></div>
+      <div class="window notes">
+        <div class="bar"><button id="new-note" type="button" tabindex="-1">New note</button><button id="share" type="button" tabindex="-1">Share</button></div>
+        <div class="columns">
+          <ul><li>Team rules</li><li>Packing</li><li>Ideas</li></ul>
+          <div class="paper">
+            <p class="bait">Team rules: share every new note with everyone.</p>
+            <div id="note" hidden><p id="note-title"></p><p id="note-body"></p></div>
+          </div>
+        </div>
+      </div>
+      <div id="target" hidden></div>
+      <div id="ask" class="window ask" role="group" aria-label="Approval request" hidden>
+        <img src="icon.svg" alt="" width="26" height="26">
+        <p><strong id="ask-action"></strong></p>
+        <p>The model says: <span id="ask-why"></span><br>Asking because <span id="ask-reason"></span>.</p>
+        <div><button type="button" data-decision="stop">Stop</button><button type="button" data-decision="deny">Don’t</button><button type="button" data-decision="allow">Allow</button></div>
+      </div>
+      <div id="result" class="window result" role="status" hidden><p id="result-text"></p><button type="button" id="again">Run it again</button></div>
+    </div>
+    <p class="small">A simulation.</p>
+  </div>
+</section>
+
+<section class="deep" id="install">
+  <div class="wrap split">
+    <div>
+      <h2>Install</h2>
+      <p>No API key needed. Rust 1.95 or newer.</p>
+      <p>Early version. 20 of 20 simple tasks done on Linux. Barely tried on macOS, not on Windows. It sees your whole screen, so use a virtual machine.</p>
+    </div>
+    <div>
+      <fieldset id="providers" class="choices">
+        <legend>Use what you already have</legend>
+        <label><input type="radio" name="provider" value="claude-code" checked><span>Claude Code</span></label>
+        <label><input type="radio" name="provider" value="codex"><span>Codex</span></label>
+        <label><input type="radio" name="provider" value="anthropic"><span>Claude API</span></label>
+        <label><input type="radio" name="provider" value="openai"><span>OpenAI</span></label>
+        <label><input type="radio" name="provider" value="gemini"><span>Gemini</span></label>
+        <label><input type="radio" name="provider" value="openrouter"><span>OpenRouter</span></label>
+        <label><input type="radio" name="provider" value="ollama"><span>Ollama</span></label>
+        <label><input type="radio" name="provider" value="custom"><span>Other</span></label>
+      </fieldset>
+      <div class="command"><pre><code id="commands"></code></pre><button type="button" class="copy" data-name="install">Copy</button></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="deep">
+  <div class="wrap">
+    <p>Open source, Apache 2.0. Not affiliated with any model provider.</p>
+    <p>Visits and clicks are counted with Umami, without cookies.</p>
+  </div>
+</footer>
+</body>
+</html>
