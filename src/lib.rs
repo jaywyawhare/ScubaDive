@@ -1,5 +1,6 @@
 pub mod action;
 pub mod agent;
+pub mod app;
 pub mod approval;
 pub mod desktop;
 pub mod dictate;
@@ -9,7 +10,9 @@ pub mod instant;
 pub mod listen;
 pub mod mcp;
 pub mod notes;
+mod onboarding;
 pub mod overlay;
+pub mod pipe;
 pub mod policy;
 pub mod provider;
 pub mod review;
