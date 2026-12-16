@@ -1,11 +1,14 @@
 pub mod action;
+pub mod agent;
 pub mod approval;
 pub mod desktop;
 pub mod elements;
 pub mod http;
 pub mod listen;
 pub mod overlay;
+pub mod policy;
 pub mod provider;
+pub mod review;
 pub mod screen;
 pub mod speech;
 pub mod stop;
