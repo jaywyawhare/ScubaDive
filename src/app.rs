@@ -3,7 +3,7 @@ use crate::{
     dictate::{self, Dictation},
     listen::Transcriber,
     notes,
-    onboarding::{Onboarding, WATER},
+    onboarding::{self, Onboarding, WATER},
     overlay::{ACCENT, OUT_OF_SIGHT, PANEL, TOP, Voice, Wave, use_system_font, window},
     pipe::{Said, Told},
     provider::Service,
@@ -291,7 +291,9 @@ impl Bar {
             inbox,
         };
         if saved.is_none() {
-            bar.set_up();
+            bar.set_up(0);
+        } else if !onboarding::allowed() {
+            bar.set_up(onboarding::PERMISSIONS);
         } else {
             bar.listen();
             bar.events.send(Event::Tapped);
@@ -299,9 +301,9 @@ impl Bar {
         bar
     }
 
-    fn set_up(&mut self) {
+    fn set_up(&mut self, step: usize) {
         self.mode = Mode::Hidden;
-        self.setup = Some(Onboarding::new(self.settings.clone()));
+        self.setup = Some(Onboarding::new(self.settings.clone(), step));
         front::take();
     }
 
@@ -451,7 +453,7 @@ impl Bar {
                 }
             }
             #[cfg(not(target_os = "linux"))]
-            Event::SetUp => self.set_up(),
+            Event::SetUp => self.set_up(0),
             #[cfg(not(target_os = "linux"))]
             Event::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
         }

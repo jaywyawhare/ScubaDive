@@ -3,10 +3,10 @@ use crate::{
     desktop,
     listen::{Endpoint, Take, Transcriber, record},
     overlay::Voice,
-    stop::Stop,
+    stop::{Stop, key_state},
 };
 use anyhow::{Context, Result, bail, ensure};
-use device_query::{DeviceQuery, DeviceState, Keycode};
+use device_query::{DeviceQuery, Keycode};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_KEY: &str = if cfg!(target_os = "macos") {
@@ -95,7 +95,7 @@ impl Dictation<'_> {
             !desktop::is_wayland(),
             "Wayland hides held keys from programs, so dictation does not work there"
         );
-        let state = DeviceState::checked_new()
+        let state = key_state()
             .context("cannot read held keys; allow your terminal under Accessibility")?;
         let key = self.key;
         let keys = || {

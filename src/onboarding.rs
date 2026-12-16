@@ -3,6 +3,7 @@ use crate::{
     dictate,
     http::save_key,
     provider::Service,
+    stop::trusted,
 };
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, pos2, vec2};
 
@@ -11,6 +12,7 @@ const FOAM: Color32 = Color32::from_rgb(246, 244, 236);
 const PALE: Color32 = Color32::from_rgb(184, 196, 255);
 const ROW: Color32 = Color32::from_rgb(52, 76, 232);
 const SIZE: egui::Vec2 = vec2(460.0, 620.0);
+pub const PERMISSIONS: usize = 2;
 const LAST: usize = 3;
 const LOW: f32 = 42.0;
 const TALL: f32 = 64.0;
@@ -37,12 +39,12 @@ pub struct Onboarding {
 }
 
 impl Onboarding {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(settings: Settings, step: usize) -> Self {
         Self {
             installed: Service::HARNESSES.map(|s| s.command().is_ok()),
             others: !Service::HARNESSES.contains(&settings.provider),
             settings,
-            step: 0,
+            step,
             key: String::new(),
             problem: String::new(),
         }
@@ -295,6 +297,8 @@ fn permissions(ui: &mut egui::Ui) {
         if row(ui, name, note, allowed, TALL).clicked() && !allowed {
             if list == "ScreenCapture" {
                 screen.request();
+            } else {
+                crate::stop::key_state();
             }
             let _ = Command::new("/usr/bin/open")
                 .arg(format!("{pane}{list}"))
@@ -302,18 +306,18 @@ fn permissions(ui: &mut egui::Ui) {
         }
     }
     ui.add_space(6.0);
-    ui.label(RichText::new("Click a row to open its list. Screen recording starts to work after you reopen ScubaDive.").color(PALE).size(13.0));
+    ui.label(RichText::new("Click a row to open its list. Reopen ScubaDive after you allow screen recording.\n\nAlready on, but not allowed here? Remove ScubaDive from the list with the minus button, then click the row again.").color(PALE).size(13.0));
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_secs(1));
 }
 
-#[cfg(target_os = "macos")]
-fn trusted() -> bool {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        safe fn AXIsProcessTrusted() -> bool;
-    }
-    AXIsProcessTrusted()
+/// Tells whether the system lets this app see the screen and act.
+pub fn allowed() -> bool {
+    #[cfg(target_os = "macos")]
+    let sees = core_graphics::access::ScreenCaptureAccess.preflight();
+    #[cfg(not(target_os = "macos"))]
+    let sees = true;
+    sees && trusted()
 }
 
 #[cfg(not(target_os = "macos"))]

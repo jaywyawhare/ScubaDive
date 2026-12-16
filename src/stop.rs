@@ -55,7 +55,7 @@ impl Stop {
     pub fn await_input(&self) -> Result<()> {
         const PAUSE: Duration = Duration::from_millis(1200);
         const FAST_POLL: Duration = Duration::from_millis(8);
-        let state = DeviceState::checked_new().context("cannot see clicks and keys")?;
+        let state = key_state().context("cannot see clicks and keys")?;
         let mut last: Option<Instant> = None;
         let mut count = presses();
         while !self.requested() && last.is_none_or(|t| t.elapsed() < PAUSE) {
@@ -76,7 +76,7 @@ impl Stop {
         }
         let stop = self.clone();
         thread::spawn(move || {
-            let Some(keys) = DeviceState::checked_new() else {
+            let Some(keys) = key_state() else {
                 return;
             };
             let mut since = None;
@@ -118,7 +118,35 @@ fn presses() -> u32 {
     0
 }
 
+/// Tells whether macOS lets this app control the computer; never opens a dialog.
+#[cfg(target_os = "macos")]
+pub fn trusted() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        safe fn AXIsProcessTrusted() -> bool;
+    }
+    AXIsProcessTrusted()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn trusted() -> bool {
+    true
+}
+
+/// Returns true once, so that the permission dialog opens only once.
+pub fn may_ask() -> bool {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    !ASKED.swap(true, Ordering::SeqCst)
+}
+
+/// Reads held keys and clicks, if this is allowed.
+pub fn key_state() -> Option<DeviceState> {
+    (trusted() || may_ask())
+        .then(DeviceState::checked_new)
+        .flatten()
+}
+
 /// Tells whether held keys can be read.
 pub fn key_state_available() -> bool {
-    !crate::desktop::is_wayland() && DeviceState::checked_new().is_some()
+    !crate::desktop::is_wayland() && key_state().is_some()
 }

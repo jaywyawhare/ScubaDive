@@ -1,4 +1,7 @@
-use crate::action::{MainKey, Modifier, MouseButton, Point};
+use crate::{
+    action::{MainKey, Modifier, MouseButton, Point},
+    stop::{may_ask, trusted},
+};
 use anyhow::{Context, Result};
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
@@ -28,7 +31,7 @@ pub struct EnigoInput {
 impl EnigoInput {
     pub fn new(prompt: bool) -> Result<Self> {
         let settings = Settings {
-            open_prompt_to_get_permissions: prompt,
+            open_prompt_to_get_permissions: prompt && !trusted() && may_ask(),
             ..Settings::default()
         };
         let enigo = Enigo::new(&settings).context(

@@ -2,7 +2,8 @@
 
 Run `scubadive doctor` to check your setup.
 
-- **macOS:** allow Accessibility and Screen Recording, then reopen it.
+- **macOS:** allow Accessibility and Screen Recording, then reopen it. After an update, remove
+  ScubaDive from both lists and allow it again.
 - **Linux:** install the packages in [`ci.yml`](../.github/workflows/ci.yml), plus `zenity`.
 - **Wayland:** needs XWayland and usually access to `/dev/uinput`. Use `scubadive run`; the key, holding
   Escape and the overlay do not work.
