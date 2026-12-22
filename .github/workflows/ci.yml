@@ -6,15 +6,21 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
   test:
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -27,6 +33,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - if: runner.os == 'Linux'
+        run: |
+          pipx run mypy --strict --ignore-missing-imports bench tests/linux
+          python3 bench/run.py --self-test
+          npx --yes -p typescript@5.9 tsc -p tests/site
       - if: runner.os == 'Linux'
         run: dbus-run-session -- tests/linux/run.sh x11
       - if: startsWith(github.ref, 'refs/tags/v')
@@ -50,32 +61,40 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             (cd package && 7z a ../scubadive-windows-x64.zip .)
           else
-            os=$([ "$RUNNER_OS" = macOS ] && echo macos || echo linux-x64)
+            case "$RUNNER_OS-$(uname -m)" in
+              macOS-*) os=macos ;;
+              *-x86_64) os=linux-x64 ;;
+              *) os=linux-arm64 ;;
+            esac
             tar -czf "scubadive-$os.tar.gz" -C package .
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ runner.os }}
+          name: ${{ matrix.os }}
           path: scubadive-*
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
+          persist-credentials: false
       - run: |
           sha256sum scubadive-* > SHA256SUMS
-          sed "s|@REPOSITORY@|$GITHUB_REPOSITORY|" source/packaging/install.sh > install.sh
-      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes scubadive-* SHA256SUMS install.sh
+          for file in install.sh install.ps1; do
+            sed "s|@REPOSITORY@|$GITHUB_REPOSITORY|" "source/packaging/$file" > "$file"
+          done
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes scubadive-* SHA256SUMS install.sh install.ps1
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
