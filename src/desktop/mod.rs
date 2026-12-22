@@ -13,7 +13,7 @@ use crate::{
     screen::Shot,
     stop::Stop,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 pub trait Desktop {
     /// Takes a screenshot.
@@ -111,4 +111,66 @@ impl<D: Desktop> Desktop for Instead<D> {
 /// @return `bool` - true if it is
 pub fn is_wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+pub struct Awake {
+    #[cfg(not(target_os = "windows"))]
+    child: std::process::Child,
+    #[cfg(target_os = "windows")]
+    _held: std::sync::mpsc::Sender<()>,
+}
+
+/// Keeps the computer and its display awake until the result is dropped.
+/// @return `Result<Awake>` - the hold
+#[cfg(not(target_os = "windows"))]
+pub fn stay_awake() -> Result<Awake> {
+    let pid = std::process::id().to_string();
+    let mut command = match cfg!(target_os = "macos") {
+        true => std::process::Command::new("/usr/bin/caffeinate"),
+        false => std::process::Command::new("systemd-inhibit"),
+    };
+    match cfg!(target_os = "macos") {
+        true => command.args(["-di", "-w", &pid]),
+        false => command
+            .args([
+                "--what=idle:sleep",
+                "--who=ScubaDive",
+                "--why=A task is running",
+            ])
+            .args(["tail", &format!("--pid={pid}"), "-f", "/dev/null"]),
+    };
+    let child = command.stdout(std::process::Stdio::null()).spawn();
+    let child = child.context("could not keep the computer awake")?;
+    Ok(Awake { child })
+}
+
+/// Keeps the computer and its display awake until the result is dropped.
+/// @return `Result<Awake>` - the hold
+#[cfg(target_os = "windows")]
+pub fn stay_awake() -> Result<Awake> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        safe fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    const CONTINUOUS: u32 = 0x8000_0000;
+    const SYSTEM: u32 = 0x1;
+    const DISPLAY: u32 = 0x2;
+    let (held, released) = std::sync::mpsc::channel::<()>();
+    let (started, set) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = started.send(SetThreadExecutionState(CONTINUOUS | SYSTEM | DISPLAY) != 0);
+        let _ = released.recv();
+        SetThreadExecutionState(CONTINUOUS);
+    });
+    let set = set.recv().ok().filter(|set| *set);
+    set.map(|_| Awake { _held: held })
+        .context("could not keep the computer awake")
+}
+
+#[cfg(not(target_os = "windows"))]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }

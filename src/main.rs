@@ -462,17 +462,6 @@ fn connect(
     )?))
 }
 
-/// Keeps the display on until this process ends.
-/// @return `Result<()>` - an error if it could not
-#[cfg(target_os = "macos")]
-fn stay_awake() -> Result<()> {
-    std::process::Command::new("/usr/bin/caffeinate")
-        .args(["-di", "-w", &std::process::id().to_string()])
-        .spawn()
-        .context("could not keep the display on")?;
-    Ok(())
-}
-
 const SETTLE: Duration = Duration::from_secs(1);
 const REFOCUS: Duration = Duration::from_secs(10);
 
@@ -618,10 +607,7 @@ fn run(mut run: Run) -> Result<bool> {
     if !run.piped {
         eprintln!("Starting in {} s.", run.delay);
     }
-    #[cfg(target_os = "macos")]
-    if run.afk {
-        stay_awake()?;
-    }
+    let awake = desktop::stay_awake().inspect_err(|e| eprintln!("{e:#}."));
     stop.sleep(Duration::from_secs(run.delay));
 
     let video = run
@@ -680,7 +666,7 @@ fn run(mut run: Run) -> Result<bool> {
         video: video.as_ref(),
     }
     .run(&task);
-    drop((overlay, piped, microphone));
+    drop((overlay, piped, microphone, awake));
     if let (Err(_), Some(speaker)) = (&outcome, &speaker) {
         speaker.announce("The task ended early because of an error.");
         speaker.finish(&stop);
