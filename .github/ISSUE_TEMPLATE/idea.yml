@@ -1,0 +1,9 @@
+name: Idea
+description: Something ScubaDive should do
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should it do, and for which task?
+    validations:
+      required: true

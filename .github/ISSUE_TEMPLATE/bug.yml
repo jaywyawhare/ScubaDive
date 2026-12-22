@@ -1,0 +1,27 @@
+name: Bug
+description: Something did not work
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The task, what you expected, and what it did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `scubadive doctor`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and provider
+      placeholder: 0.1.0, claude-code
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: Leave out screenshots of your screen, keys, notes and log files with private text.

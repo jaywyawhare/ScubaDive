@@ -4,8 +4,10 @@
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+mypy --strict --ignore-missing-imports bench tests/linux
+npx -p typescript@5.9 tsc -p tests/site
 cargo test --test agent -- --ignored           # one small task with your claude
-cargo test --test native -- --ignored          # moves the pointer
+cargo test --test native -- --ignored          # moves the pointer, shares on your tailnet
 cargo test --test speech -- --ignored          # plays silence
 dbus-run-session -- tests/linux/run.sh x11     # or wayland, in a virtual machine
 ```
@@ -24,9 +26,15 @@ To use your own Claude Code, run `python3 bench/claude_cli.py`. Pass its key as 
 `--relay host.docker.internal:PORT --provider custom --base-url http://127.0.0.1:4000
 --model claude-opus-5-5 --text-actions`.
 
+## macOS app
+
+`packaging/macos.sh target/release/scubadive .` signs with your Apple certificate, or `CODESIGN_IDENTITY`.
+Without one, macOS forgets the permissions after each build.
+
 ## Release
 
-Push a tag such as `v0.1.0`. CI drafts the release. The programs are not signed.
+Push a tag such as `v0.1.0`. CI publishes the release with the install scripts. The programs are not
+signed.
 
 ## Website
 
@@ -35,6 +43,9 @@ Plain files in `site/`. On Vercel, set it as the root directory. Put the Umami I
 
 ## Rules
 
+[SECURITY.md](SECURITY.md) lists what must stay true.
+
+- No comments, except a docblock on a function: one line, then `@param` and `@return` with types.
 - Safety checks run locally. A timeout, error or unclear answer means no.
 - The model can make a check stricter, never looser.
 - Approvals are never taken by voice.
