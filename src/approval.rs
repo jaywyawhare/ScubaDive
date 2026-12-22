@@ -19,10 +19,18 @@ pub enum Decision {
 }
 
 pub trait Person {
+    /// Asks whether an action may run.
+    /// @param request `&Request` - the action
+    /// @param reason `&str` - why it needs approval
+    /// @param shot `&Shot` - the screen now
+    /// @return `Decision` - the decision
     fn approve(&mut self, request: &Request, reason: &str, shot: &Shot) -> Decision;
-    /// Returns `None` if nobody answered.
+    /// Asks a question.
+    /// @param question `&str` - the question
+    /// @return `Option<String>` - the answer, if there is one
     fn answer(&mut self, question: &str) -> Option<String>;
     /// Returns what the user said without being asked.
+    /// @return `Option<String>` - the remark, if there is one
     fn remark(&mut self) -> Option<String> {
         None
     }
@@ -36,7 +44,10 @@ pub struct LocalPerson<'a> {
 }
 
 impl LocalPerson<'_> {
-    /// Speaks `text` while `ask` waits, then goes silent.
+    /// Speaks while a question waits, then goes silent.
+    /// @param text `&str` - what to speak
+    /// @param ask `impl FnOnce() -> T` - waits for the answer
+    /// @return `T` - the answer
     fn aloud<T>(&self, text: &str, ask: impl FnOnce() -> T) -> T {
         if let Some(speaker) = self.speaker {
             speaker.announce(text);
@@ -50,11 +61,16 @@ impl LocalPerson<'_> {
 }
 
 /// Asks whether a spoken task was understood.
+/// @param task `&str` - the task as heard
+/// @return `Decision` - the decision
 pub fn confirm_task(task: &str) -> Decision {
     let message = format!("Start this task?\n\n{}", clean(task, 1500));
     ask(&message)
 }
 
+/// Asks in a dialog, or else in the terminal.
+/// @param message `&str` - the question
+/// @return `Decision` - the decision
 fn ask(message: &str) -> Decision {
     dialog(message).unwrap_or_else(|| terminal(message))
 }
@@ -109,6 +125,9 @@ impl Person for LocalPerson<'_> {
 }
 
 /// Puts the real action first and labels the model's words.
+/// @param request `&Request` - the action
+/// @param reason `&str` - why it needs approval
+/// @return `String` - the message
 fn message(request: &Request, reason: &str) -> String {
     format!(
         "ScubaDive wants to:\n{}\n\nThe model says: {}\n\nAsking because {reason}.",
@@ -118,6 +137,9 @@ fn message(request: &Request, reason: &str) -> String {
 }
 
 /// Removes control and text-direction characters that could disguise a message.
+/// @param text `&str` - untrusted text
+/// @param max `usize` - most characters
+/// @return `String` - the safe text
 pub fn clean(text: &str, max: usize) -> String {
     let hidden = |c: char| {
         c.is_control()
@@ -135,6 +157,9 @@ pub fn clean(text: &str, max: usize) -> String {
     out
 }
 
+/// Asks in the terminal.
+/// @param message `&str` - the question
+/// @return `Decision` - the decision
 fn terminal(message: &str) -> Decision {
     match read_line(&format!("\x07\n{message}\nAllow? [y/N, s = stop] ")) {
         Some(a) if matches!(a.to_lowercase().as_str(), "y" | "yes") => Decision::Allow,
@@ -144,6 +169,7 @@ fn terminal(message: &str) -> Decision {
 }
 
 /// Reads the terminal in the background from the first use on.
+/// @return `&'static Mutex<Receiver<String>>` - the lines typed so far
 fn typed_lines() -> &'static Mutex<Receiver<String>> {
     static LINES: LazyLock<Mutex<Receiver<String>>> = LazyLock::new(|| {
         let (tx, lines) = mpsc::channel();
@@ -159,7 +185,9 @@ fn typed_lines() -> &'static Mutex<Receiver<String>> {
     &LINES
 }
 
-/// Asks in the terminal; lines typed before the question do not count.
+/// Asks in the terminal and ignores earlier lines.
+/// @param prompt `&str` - the question
+/// @return `Option<String>` - the next line
 fn read_line(prompt: &str) -> Option<String> {
     if !io::stdin().is_terminal() {
         return None;
@@ -173,7 +201,9 @@ fn read_line(prompt: &str) -> Option<String> {
     lines.recv().ok()
 }
 
-/// Returns `None` if no dialog could be shown.
+/// Asks in a system dialog.
+/// @param message `&str` - the question
+/// @return `Option<Decision>` - the decision, or none if no dialog could open
 #[cfg(target_os = "macos")]
 fn dialog(message: &str) -> Option<Decision> {
     const SCRIPT: &str = r#"on run argv
@@ -196,6 +226,9 @@ end run"#;
     })
 }
 
+/// Asks in a system dialog.
+/// @param message `&str` - the question
+/// @return `Option<Decision>` - the decision, or none if no dialog could open
 #[cfg(target_os = "windows")]
 fn dialog(message: &str) -> Option<Decision> {
     const SCRIPT: &str = "$yesNo = 4; $warning = 48; $defaultNo = 256; $onTop = 4096; \
@@ -214,6 +247,9 @@ fn dialog(message: &str) -> Option<Decision> {
     }
 }
 
+/// Asks in a system dialog.
+/// @param message `&str` - the question
+/// @return `Option<Decision>` - the decision, or none if no dialog could open
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn dialog(message: &str) -> Option<Decision> {
     let output = std::process::Command::new("zenity")
@@ -239,6 +275,9 @@ fn dialog(message: &str) -> Option<Decision> {
     }
 }
 
+/// Reads what a program printed.
+/// @param output `&Output` - its output
+/// @return `String` - the trimmed text
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }

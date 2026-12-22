@@ -8,7 +8,6 @@ use anyhow::{Context, Result, bail, ensure};
 use image::RgbaImage;
 use xcap::Window;
 
-/// One app's window, seen and used while other apps stay in front.
 pub struct AppWindow {
     name: String,
     pid: u32,
@@ -18,6 +17,10 @@ pub struct AppWindow {
 }
 
 impl AppWindow {
+    /// Finds an open app to work in.
+    /// @param name `&str` - name of the app
+    /// @param detail `Detail` - screenshot size
+    /// @return `Result<Self>` - the app's window
     pub fn new(name: &str, detail: Detail) -> Result<Self> {
         ensure!(
             !super::is_wayland(),
@@ -37,7 +40,8 @@ impl AppWindow {
         })
     }
 
-    /// Finds the app's frontmost window; a dialog comes before what it covers.
+    /// Finds the app's frontmost window.
+    /// @return `Result<Window>` - the window
     fn window(&self) -> Result<Window> {
         windows()?
             .into_iter()
@@ -45,6 +49,8 @@ impl AppWindow {
             .with_context(|| format!("{} has no open window", self.name))
     }
 
+    /// Returns the place of the window.
+    /// @return `Result<Area>` - its area in OS coordinates
     fn area(&self) -> Result<Area> {
         let window = self.window()?;
         Ok(Area {
@@ -55,12 +61,17 @@ impl AppWindow {
         })
     }
 
+    /// Finds the control at a point.
+    /// @param p `Point` - OS coordinates
+    /// @return `Option<&(Element, xa11y::Element)>` - the control and its handle
     fn at(&self, p: Point) -> Option<&(Element, xa11y::Element)> {
         let found = elements::at(self.elements.last.iter().map(|(e, _)| e), p)?;
         self.elements.last.iter().find(|(e, _)| e == found)
     }
 
-    /// Presses a control through the accessibility API; returns false if it cannot.
+    /// Presses a control through the accessibility API.
+    /// @param at `Point` - OS coordinates
+    /// @return `bool` - false if it cannot
     fn press(&mut self, at: Point) -> bool {
         self.elements();
         let Some((shown, control)) = self.at(at).cloned() else {
@@ -78,6 +89,9 @@ impl AppWindow {
         control.press().is_ok()
     }
 
+    /// Types into the chosen field, or else into the window.
+    /// @param text `&str` - the text
+    /// @return `Result<()>` - an error if it was not typed
     fn write(&mut self, text: &str) -> Result<()> {
         let plain = !text.contains(|c: char| c.is_control());
         if let Some(field) = &self.field
@@ -89,22 +103,29 @@ impl AppWindow {
         self.post(&Action::TypeText { text: text.into() })
     }
 
+    /// Sends input to the window in the background.
+    /// @param action `&Action` - the action
+    /// @return `Result<()>` - an error if this is not possible
     #[cfg(target_os = "macos")]
     fn post(&self, action: &Action) -> Result<()> {
         post::to(self.pid, self.window()?.id()?, self.area()?, action)
     }
 
+    /// Sends input to the window in the background.
+    /// @param _ `&Action` - not used here
+    /// @return `Result<()>` - an error if this is not possible
     #[cfg(not(target_os = "macos"))]
     fn post(&self, _: &Action) -> Result<()> {
         bail!("this is not possible in the background here; use a listed control")
     }
 }
 
-/// Captures the window, even where it is past the edge of the screen.
+/// Captures the window, even where others cover it.
+/// @param window `&Window` - the window
+/// @return `Result<RgbaImage>` - its pixels
 #[cfg(target_os = "macos")]
 fn capture(window: &Window) -> Result<RgbaImage> {
     use core_graphics::{display::CGRectNull, window as list};
-    // SAFETY: The constant is never written.
     let whole = unsafe { CGRectNull };
     let (option, framing) = (
         list::kCGWindowListOptionIncludingWindow,
@@ -121,6 +142,9 @@ fn capture(window: &Window) -> Result<RgbaImage> {
         .context("the captured window is incomplete")
 }
 
+/// Captures the window, even where others cover it.
+/// @param window `&Window` - the window
+/// @return `Result<RgbaImage>` - its pixels
 #[cfg(not(target_os = "macos"))]
 fn capture(window: &Window) -> Result<RgbaImage> {
     window
@@ -129,6 +153,7 @@ fn capture(window: &Window) -> Result<RgbaImage> {
 }
 
 /// Lists ordinary windows from front to back.
+/// @return `Result<Vec<Window>>` - the windows
 fn windows() -> Result<Vec<Window>> {
     const SMALLEST: u32 = 60;
     let usable = |w: &Window| {
@@ -182,7 +207,9 @@ impl Desktop for AppWindow {
                 count: 1,
             } if self.press(*at) => Ok(()),
             Action::TypeText { text } => self.write(text),
-            Action::OpenApp { .. } => bail!("only {} may be used in this task", self.name),
+            Action::OpenApp { .. } | Action::OpenUrl { .. } => {
+                bail!("only {} may be used in this task", self.name)
+            }
             Action::MovePointer { .. } => bail!("the pointer belongs to the user in this task"),
             _ => self.post(action),
         }
@@ -206,11 +233,15 @@ mod post {
     };
     use std::{ffi::c_char, thread::sleep, time::Duration};
 
-    /// The field that AppKit reads an event's window from; it has no public name.
     const WINDOW_NUMBER: CGEventField = 51;
 
-    /// Sends input to one process; the pointer and the focused app stay as they are.
-    pub fn to(pid: u32, window: u32, area: Area, action: &Action) -> Result<()> {
+    /// Sends input to one process without moving the pointer.
+    /// @param pid `u32` - the process
+    /// @param window `u32` - number of its window
+    /// @param area `Area` - place of the window
+    /// @param action `&Action` - the action
+    /// @return `Result<()>` - an error if this is not possible
+    pub(super) fn to(pid: u32, window: u32, area: Area, action: &Action) -> Result<()> {
         let pid = pid.try_into()?;
         let send = |event: CGEvent| {
             for field in [
@@ -289,14 +320,20 @@ mod post {
         Ok(())
     }
 
-    /// Sets where in its window an event happens, with a call that macOS has but does not document.
+    /// Sets where in its window an event happens.
+    /// @param event `&CGEvent` - the event
+    /// @param at `CGPoint` - position in the window
+    /// @return `Result<()>` - an error if macOS lacks the call
     fn place(event: &CGEvent, at: CGPoint) -> Result<()> {
         type Place = unsafe extern "C" fn(*const CGEventRef, CGPoint);
         const ANY_LIBRARY: isize = -2;
         unsafe extern "C" {
+            /// Finds a system function by name.
+            /// @param library `isize` - where to look
+            /// @param name `*const c_char` - its name
+            /// @return `Option<Place>` - the function, if it exists
             fn dlsym(library: isize, name: *const c_char) -> Option<Place>;
         }
-        // SAFETY: The signature matches CoreGraphics, and the event lives through the call.
         unsafe {
             let place = dlsym(ANY_LIBRARY, c"CGEventSetWindowLocation".as_ptr());
             let place = place.context("this macOS cannot click in the background")?;
@@ -305,16 +342,28 @@ mod post {
         Ok(())
     }
 
+    /// Creates a source for events.
+    /// @return `Result<CGEventSource>` - the source
     fn source() -> Result<CGEventSource> {
         CGEventSource::new(CGEventSourceStateID::Private)
             .map_err(|()| anyhow!("could not create an event"))
     }
 
+    /// Creates a key event.
+    /// @param code `CGKeyCode` - key code
+    /// @param down `bool` - press or release
+    /// @return `Result<CGEvent>` - the event
     fn key(code: CGKeyCode, down: bool) -> Result<CGEvent> {
         CGEvent::new_keyboard_event(source()?, code, down)
             .map_err(|()| anyhow!("could not create a key event"))
     }
 
+    /// Creates a mouse event.
+    /// @param at `Point` - OS coordinates
+    /// @param button `MouseButton` - the button
+    /// @param down `bool` - press or release
+    /// @param count `u8` - 1 for a single click
+    /// @return `Result<CGEvent>` - the event
     fn mouse(at: Point, button: MouseButton, down: bool, count: u8) -> Result<CGEvent> {
         use CGEventType::*;
         let (kind, button) = match (button, down) {
@@ -331,7 +380,9 @@ mod post {
         Ok(event)
     }
 
-    /// Finds a key on the US layout, which shortcuts of most layouts share.
+    /// Finds a key on the US layout.
+    /// @param key `MainKey` - the key
+    /// @return `Result<CGKeyCode>` - its code
     fn code(key: MainKey) -> Result<CGKeyCode> {
         const ROW: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`";
         const FUNCTION: [CGKeyCode; 12] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111];

@@ -41,67 +41,68 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Open the bar at the top of the screen. The same as no command.
+    #[command(about = "Open the bar at the top of the screen. The same as no command")]
     App,
-    /// Give the model a task.
+    #[command(about = "Give the model a task")]
     Run(Box<Run>),
-    /// Let Claude Code, Codex or another MCP client use this computer.
+    #[command(about = "Let Claude Code, Codex or another MCP client use this computer")]
     Mcp {
         #[command(flatten)]
         desk: Desk,
-        /// When to ask before acting.
-        #[arg(long, value_enum, default_value = "each")]
+        #[arg(
+            help = "When to ask before acting",
+            long,
+            value_enum,
+            default_value = "each"
+        )]
         approve: Approvals,
     },
-    /// Save a service's key in the system's password store. An empty one is removed.
+    #[command(
+        about = "Save a service's key in the system's password store. An empty one is removed"
+    )]
     Key { service: Service },
-    /// Save a task to run as `@name`, or list the saved tasks.
+    #[command(about = "Save a task to run as `@name`, or list the saved tasks")]
     Save {
         #[arg(requires = "task")]
         name: Option<String>,
         task: Option<String>,
     },
-    /// Save a note that every task gets, or list the notes.
+    #[command(about = "Save a note that every task gets, or list the notes")]
     Remember {
         note: Option<String>,
-        /// App that the note is about.
-        #[arg(long, requires = "note")]
+        #[arg(help = "App that the note is about", long, requires = "note")]
         app: Option<String>,
     },
-    /// Check permissions, monitors and credentials without touching anything.
+    #[command(about = "Check permissions, monitors and credentials without touching anything")]
     Doctor,
-    /// Try out a voice.
+    #[command(about = "Try out a voice")]
     Say {
         text: String,
         #[command(flatten)]
         speech: Speech,
     },
-    /// Record one sentence and print what was heard.
+    #[command(about = "Record one sentence and print what was heard")]
     Listen {
         #[command(flatten)]
         hearing: Hearing,
     },
-    /// Type what you say into any app: hold a key to talk, or double-tap it.
+    #[command(about = "Type what you say into any app: hold a key to talk, or double-tap it")]
     Dictate {
         #[command(flatten)]
         hearing: Hearing,
-        /// Key to hold, such as ROption, RControl or F8.
-        #[arg(long, default_value = dictate::DEFAULT_KEY)]
+        #[arg(help = "Key to hold, such as ROption, RControl or F8", long, default_value = dictate::DEFAULT_KEY)]
         key: Keycode,
-        /// Do not draw the status bar.
-        #[arg(long)]
+        #[arg(help = "Do not draw the status bar", long)]
         no_overlay: bool,
     },
-    /// List the focused app's controls as a model sees them.
+    #[command(about = "List the focused app's controls as a model sees them")]
     Elements {
-        /// Seconds before reading the app.
-        #[arg(long, default_value_t = 3)]
+        #[arg(help = "Seconds before reading the app", long, default_value_t = 3)]
         delay: u64,
     },
-    /// Draw the overlay.
-    #[command(hide = true)]
+    #[command(about = "Draw the overlay", hide = true)]
     Overlay { monitor: String },
-    /// Save a screenshot as a model sees it.
+    #[command(about = "Save a screenshot as a model sees it")]
     Screenshot {
         file: PathBuf,
         #[arg(long)]
@@ -113,31 +114,30 @@ enum Command {
 
 #[derive(Args)]
 struct Desk {
-    /// Use only this app's window, in the background. It must be open.
-    #[arg(long, conflicts_with = "monitor")]
+    #[arg(
+        help = "Use only this app's window, in the background. It must be open",
+        long,
+        conflicts_with = "monitor"
+    )]
     app: Option<String>,
-    /// Monitor number from `doctor`. Default: primary.
-    #[arg(long)]
+    #[arg(help = "Monitor number from `doctor`. Default: primary", long)]
     monitor: Option<usize>,
-    /// Screenshot size.
-    #[arg(long, value_enum, default_value = "standard")]
+    #[arg(help = "Screenshot size", long, value_enum, default_value = "standard")]
     detail: Detail,
-    /// Do not read controls through the accessibility API.
-    #[arg(long)]
+    #[arg(help = "Do not read controls through the accessibility API", long)]
     no_elements: bool,
-    /// Do not draw the status bar and target frame.
-    #[arg(long)]
+    #[arg(help = "Do not draw the status bar and target frame", long)]
     no_overlay: bool,
-    /// Show the actions but do not perform them.
-    #[arg(long)]
+    #[arg(help = "Show the actions but do not perform them", long)]
     dry_run: bool,
-    /// Append actions to this file, without typed text.
-    #[arg(long)]
+    #[arg(help = "Append actions to this file, without typed text", long)]
     log: Option<PathBuf>,
 }
 
 impl Desk {
-    /// Opens the desktop; with `guide`, the user does the steps.
+    /// Opens the desktop.
+    /// @param guide `Option<&Stop>` - set if the user does the steps
+    /// @return `Result<Box<dyn Desktop>>` - the desktop
     fn open(&self, guide: Option<&Stop>) -> Result<Box<dyn Desktop>> {
         let (monitor, detail) = (self.monitor, self.detail);
         Ok(match &self.app {
@@ -146,6 +146,10 @@ impl Desk {
         })
     }
 
+    /// Replaces how actions are performed, if asked to.
+    /// @param desktop `D` - the real desktop
+    /// @param guide `Option<&Stop>` - set if the user does the steps
+    /// @return `Box<dyn Desktop>` - the desktop to use
     fn through<D: Desktop + 'static>(&self, desktop: D, guide: Option<&Stop>) -> Box<dyn Desktop> {
         match guide {
             _ if self.dry_run => Box::new(Instead::dry_run(desktop)),
@@ -154,10 +158,14 @@ impl Desk {
         }
     }
 
+    /// Opens the overlay unless it is turned off.
+    /// @return `SharedOverlay` - the overlay
     fn overlay(&self) -> SharedOverlay {
         open_overlay(self.no_overlay, desktop::monitor_area(self.monitor))
     }
 
+    /// Opens the log file.
+    /// @return `Result<Option<File>>` - the file, if one was given
     fn log(&self) -> Result<Option<File>> {
         let mut options = fs::OpenOptions::new();
         let options = options.create(true).append(true);
@@ -165,6 +173,8 @@ impl Desk {
         file.context("could not open the log")
     }
 
+    /// Says what is sent to whom.
+    /// @param receiver `&str` - who gets it
     fn announce(&self, receiver: &str) {
         let what = match &self.app {
             Some(app) => format!("Only the window of {app} is"),
@@ -174,7 +184,10 @@ impl Desk {
     }
 }
 
-/// Says how to stop, and that nothing asks first if that is so.
+/// Says how to stop, and warns if nothing asks first.
+/// @param stop `&Stop` - set when the user stops
+/// @param unchecked `bool` - nothing asks
+/// @param piped `bool` - started by the bar
 fn warn(stop: &Stop, unchecked: bool, piped: bool) {
     if unchecked {
         eprintln!("WARNING: nothing will ask for approval.");
@@ -189,10 +202,9 @@ fn warn(stop: &Stop, unchecked: bool, piped: bool) {
 
 #[derive(Args)]
 struct Run {
-    /// What to do, or `@name` of a saved task. Optional with --listen.
+    #[arg(help = "What to do, or `@name` of a saved task. Optional with --listen")]
     task: Option<String>,
-    /// Take the task and answers by voice.
-    #[arg(long)]
+    #[arg(help = "Take the task and answers by voice", long)]
     listen: bool,
     #[command(flatten)]
     hearing: Hearing,
@@ -203,63 +215,84 @@ struct Run {
         env = "SCUBADIVE_PROVIDER"
     )]
     provider: Service,
-    /// Model name. Required except for claude-code, codex and anthropic.
-    #[arg(long, env = "SCUBADIVE_MODEL")]
-    model: Option<String>,
-    /// Service address. Required for custom.
-    #[arg(long, env = "SCUBADIVE_BASE_URL")]
-    base_url: Option<String>,
-    /// Reasoning effort, passed to the service unchanged.
-    #[arg(long)]
-    effort: Option<String>,
-    /// Claude only: faster output, at twice the price.
-    #[arg(long)]
-    fast: bool,
-    /// When to ask before acting.
     #[arg(
+        help = "Model name. Required except for claude-code, codex and anthropic",
+        long,
+        env = "SCUBADIVE_MODEL"
+    )]
+    model: Option<String>,
+    #[arg(
+        help = "Service address. Required for custom",
+        long,
+        env = "SCUBADIVE_BASE_URL"
+    )]
+    base_url: Option<String>,
+    #[arg(help = "Reasoning effort, passed to the service unchanged", long)]
+    effort: Option<String>,
+    #[arg(help = "Claude only: faster output, at twice the price", long)]
+    fast: bool,
+    #[arg(
+        help = "When to ask before acting",
         long,
         value_enum,
         default_value = "each",
         default_value_if("afk", "true", "risky")
     )]
     approve: Approvals,
-    /// Run while you are away: a second model approves instead of you. With `--approve auto`,
-    /// nothing is checked.
-    #[arg(long, conflicts_with_all = ["listen", "chat"])]
+    #[arg(help = "Run while you are away: a second model approves instead of you. With `--approve auto`, nothing is checked", long, conflicts_with_all = ["listen", "chat"])]
     afk: bool,
-    /// Model that approves with --afk. Default: the same model.
-    #[arg(long, requires = "afk", env = "SCUBADIVE_REVIEW_MODEL")]
+    #[arg(
+        help = "Model that approves with --afk. Default: the same model",
+        long,
+        requires = "afk",
+        env = "SCUBADIVE_REVIEW_MODEL"
+    )]
     review_model: Option<String>,
-    /// Point at each step and let you do it.
-    #[arg(long, conflicts_with_all = ["afk", "approve", "dry_run", "no_overlay"])]
+    #[arg(help = "Point at each step and let you do it", long, conflicts_with_all = ["afk", "approve", "dry_run", "no_overlay"])]
     show_me: bool,
-    /// Keep going: type here to steer, or to give the next task.
-    #[arg(long)]
+    #[arg(
+        help = "Keep going: type here to steer, or to give the next task",
+        long
+    )]
     chat: bool,
-    /// Talk to the bar through pipes, and stop when they close.
-    #[arg(long, hide = true)]
+    #[arg(
+        help = "Talk to the bar through pipes, and stop when they close",
+        long,
+        hide = true
+    )]
     piped: bool,
-    /// How the model gives positions. Default depends on the provider.
-    #[arg(long, value_enum)]
+    #[arg(
+        help = "How the model gives positions. Default depends on the provider",
+        long,
+        value_enum
+    )]
     coordinates: Option<Coordinates>,
     #[command(flatten)]
     desk: Desk,
     #[arg(long, default_value_t = 40, value_parser = clap::value_parser!(u32).range(1..=90))]
     max_turns: u32,
-    /// Seconds before the first screenshot.
-    #[arg(long, default_value_t = 3)]
+    #[arg(
+        help = "Seconds before the first screenshot",
+        long,
+        default_value_t = 3
+    )]
     delay: u64,
-    /// Send frames of what changed between turns, checked this often per second.
-    #[arg(long, num_args = 0..=1, default_missing_value = "2", conflicts_with = "app", value_parser = clap::value_parser!(u32).range(1..=10))]
+    #[arg(help = "Send frames of what changed between turns, checked this often per second", long, num_args = 0..=1, default_missing_value = "2", conflicts_with = "app", value_parser = clap::value_parser!(u32).range(1..=10))]
     video: Option<u32>,
-    /// For models without tool use: read actions from JSON replies.
-    #[arg(long)]
+    #[arg(
+        help = "For models without tool use: read actions from JSON replies",
+        long
+    )]
     text_actions: bool,
-    /// Do not retry declined requests on another Claude model.
-    #[arg(long)]
+    #[arg(help = "Do not retry declined requests on another Claude model", long)]
     no_fallback: bool,
-    /// What to say aloud.
-    #[arg(long, value_enum, default_value = "off", env = "SCUBADIVE_SPEAK")]
+    #[arg(
+        help = "What to say aloud",
+        long,
+        value_enum,
+        default_value = "off",
+        env = "SCUBADIVE_SPEAK"
+    )]
     speak: Speak,
     #[command(flatten)]
     speech: Speech,
@@ -267,18 +300,26 @@ struct Run {
 
 #[derive(Args)]
 struct Hearing {
-    /// whisper.cpp model file for local speech recognition.
-    #[arg(long, env = "SCUBADIVE_WHISPER_MODEL")]
+    #[arg(
+        help = "whisper.cpp model file for local speech recognition",
+        long,
+        env = "SCUBADIVE_WHISPER_MODEL"
+    )]
     whisper_model: Option<PathBuf>,
-    /// OpenAI-compatible transcription service. Needs --listen-model.
-    /// Key: SCUBADIVE_LISTEN_KEY.
-    #[arg(long, env = "SCUBADIVE_LISTEN_URL", conflicts_with = "whisper_model")]
+    #[arg(
+        help = "OpenAI-compatible transcription service. Needs --listen-model. Key: SCUBADIVE_LISTEN_KEY",
+        long,
+        env = "SCUBADIVE_LISTEN_URL",
+        conflicts_with = "whisper_model"
+    )]
     listen_url: Option<String>,
     #[arg(long, env = "SCUBADIVE_LISTEN_MODEL")]
     listen_model: Option<String>,
 }
 
 impl Hearing {
+    /// Picks and checks the transcriber.
+    /// @return `Result<Transcriber>` - the transcriber
     fn transcriber(&self) -> Result<Transcriber> {
         let transcriber = match (&self.whisper_model, &self.listen_url) {
             (Some(model), _) => Transcriber::Local {
@@ -293,7 +334,8 @@ impl Hearing {
                     model: model.context("--listen-url needs --listen-model")?,
                 }
             }
-            (None, None) => bail!("listening needs --whisper-model or --listen-url"),
+            (None, None) => Transcriber::built_in()
+                .context("listening needs --whisper-model or --listen-url")?,
         };
         transcriber.check()?;
         Ok(transcriber)
@@ -302,6 +344,10 @@ impl Hearing {
 
 type SharedOverlay = Option<Rc<RefCell<Overlay>>>;
 
+/// Opens the overlay.
+/// @param hidden `bool` - do not open it
+/// @param area `Result<Area>` - the monitor
+/// @return `SharedOverlay` - the overlay, if it works
 fn open_overlay(hidden: bool, area: Result<Area>) -> SharedOverlay {
     if hidden {
         return None;
@@ -312,6 +358,9 @@ fn open_overlay(hidden: bool, area: Result<Area>) -> SharedOverlay {
         .map(|overlay| Rc::new(RefCell::new(overlay)))
 }
 
+/// Returns a function that shows voice input.
+/// @param overlay `&SharedOverlay` - where to show it
+/// @return `Box<dyn FnMut(Option<Voice>)>` - the function
 fn show_on(overlay: &SharedOverlay) -> Box<dyn FnMut(Option<Voice>)> {
     let overlay = overlay.clone();
     Box::new(move |voice| {
@@ -323,18 +372,25 @@ fn show_on(overlay: &SharedOverlay) -> Box<dyn FnMut(Option<Voice>)> {
 
 #[derive(Args)]
 struct Speech {
-    /// Voice name. Default: the system voice.
-    #[arg(long, env = "SCUBADIVE_VOICE")]
+    #[arg(
+        help = "Voice name. Default: the system voice",
+        long,
+        env = "SCUBADIVE_VOICE"
+    )]
     voice: Option<String>,
-    /// OpenAI-compatible speech service. Needs --speech-model and --voice.
-    /// Key: SCUBADIVE_SPEECH_KEY.
-    #[arg(long, env = "SCUBADIVE_SPEECH_URL")]
+    #[arg(
+        help = "OpenAI-compatible speech service. Needs --speech-model and --voice. Key: SCUBADIVE_SPEECH_KEY",
+        long,
+        env = "SCUBADIVE_SPEECH_URL"
+    )]
     speech_url: Option<String>,
     #[arg(long, env = "SCUBADIVE_SPEECH_MODEL")]
     speech_model: Option<String>,
 }
 
 impl Speech {
+    /// Picks the voice.
+    /// @return `Result<Box<dyn Engine>>` - the engine
     fn engine(&self) -> Result<Box<dyn Engine>> {
         Ok(match &self.speech_url {
             None => Box::new(SystemVoice::new(self.voice.clone())?),
@@ -351,6 +407,12 @@ impl Speech {
     }
 }
 
+/// Connects to the chosen model.
+/// @param run `&Run` - the options
+/// @param model `Option<&str>` - its name
+/// @param system `&str` - the instructions
+/// @param tools `&[Tool]` - what it may call
+/// @return `Result<Box<dyn Provider>>` - the provider
 fn connect(
     run: &Run,
     model: Option<&str>,
@@ -401,6 +463,7 @@ fn connect(
 }
 
 /// Keeps the display on until this process ends.
+/// @return `Result<()>` - an error if it could not
 #[cfg(target_os = "macos")]
 fn stay_awake() -> Result<()> {
     std::process::Command::new("/usr/bin/caffeinate")
@@ -410,14 +473,19 @@ fn stay_awake() -> Result<()> {
     Ok(())
 }
 
-const SETTLE: Duration = Duration::from_millis(600);
+const SETTLE: Duration = Duration::from_secs(1);
 const REFOCUS: Duration = Duration::from_secs(10);
 
+/// Runs the MCP server.
+/// @param desk `&Desk` - the options
+/// @param approvals `Approvals` - when to ask
+/// @return `Result<bool>` - true at the end
 fn serve(desk: &Desk, approvals: Approvals) -> Result<bool> {
     let stop = Stop::on_ctrl_c()?;
     let mut desktop = desk.open(None)?;
     let mut overlay = desk.overlay();
     let elements = !desk.no_elements;
+    let tools = mcp::tools(elements, overlay.is_some());
     desk.announce("the connected MCP client");
     warn(&stop, approvals == Approvals::Auto && !desk.dry_run, false);
     let mut agent = Agent {
@@ -439,17 +507,20 @@ fn serve(desk: &Desk, approvals: Approvals) -> Result<bool> {
             refocus: REFOCUS,
             guide: false,
             chat: false,
+            verify: !desk.dry_run,
         },
         log: desk.log()?,
         narrate: None,
         stage: overlay.as_mut().map(|o| o as &mut dyn Stage),
         video: None,
     };
-    let tools = mcp::tools(elements);
     mcp::serve(&mut agent, &tools, io::stdin().lock(), io::stdout())?;
     Ok(true)
 }
 
+/// Runs one task.
+/// @param run `Run` - the options
+/// @return `Result<bool>` - true if it was finished
 fn run(mut run: Run) -> Result<bool> {
     let demo = matches!(run.provider, Service::Demo);
     if demo {
@@ -601,6 +672,7 @@ fn run(mut run: Run) -> Result<bool> {
             refocus: REFOCUS,
             guide: run.show_me,
             chat: run.chat,
+            verify: !simple && !run.desk.dry_run && !run.show_me,
         },
         log,
         narrate: Some(&narrate),
@@ -637,6 +709,9 @@ fn run(mut run: Run) -> Result<bool> {
     })
 }
 
+/// Asks for a key and saves it.
+/// @param service `Service` - what it is for
+/// @return `Result<bool>` - true if saved
 fn store_key(service: Service) -> Result<bool> {
     let var = service.preset().1.context("this provider needs no key")?;
     let key = rpassword::prompt_password(format!("{var}: "))?;
@@ -646,6 +721,10 @@ fn store_key(service: Service) -> Result<bool> {
     Ok(true)
 }
 
+/// Saves a task if given, then lists all.
+/// @param name `Option<&str>` - its name
+/// @param task `Option<&str>` - the task
+/// @return `Result<bool>` - true at the end
 fn save(name: Option<&str>, task: Option<&str>) -> Result<bool> {
     let folder = notes::folder()?;
     if let (Some(name), Some(task)) = (name, task) {
@@ -658,6 +737,10 @@ fn save(name: Option<&str>, task: Option<&str>) -> Result<bool> {
     Ok(true)
 }
 
+/// Saves a note if given, then shows all.
+/// @param note `Option<&str>` - the note
+/// @param app `Option<&str>` - app it is about
+/// @return `Result<bool>` - true at the end
 fn remember(note: Option<&str>, app: Option<&str>) -> Result<bool> {
     let file = notes::file()?;
     if let Some(note) = note {
@@ -671,12 +754,19 @@ fn remember(note: Option<&str>, app: Option<&str>) -> Result<bool> {
     Ok(true)
 }
 
+/// Speaks a text.
+/// @param text `&str` - the text
+/// @param speech `&Speech` - the voice options
+/// @return `Result<bool>` - false if it was stopped
 fn say(text: &str, speech: &Speech) -> Result<bool> {
     let stop = Stop::on_ctrl_c()?;
     speech.engine()?.speak(&speakable(text), &stop)?;
     Ok(!stop.requested())
 }
 
+/// Records one sentence and prints it.
+/// @param hearing `&Hearing` - the options
+/// @return `Result<bool>` - true if something was heard
 fn listen(hearing: &Hearing) -> Result<bool> {
     let stop = Stop::on_ctrl_c()?;
     let transcriber = hearing.transcriber()?;
@@ -686,6 +776,11 @@ fn listen(hearing: &Hearing) -> Result<bool> {
     Ok(heard.is_some())
 }
 
+/// Types what the user says until it is stopped.
+/// @param hearing `&Hearing` - the options
+/// @param key `Keycode` - key to hold
+/// @param no_overlay `bool` - show nothing
+/// @return `Result<bool>` - true at the end
 fn dictate(hearing: &Hearing, key: Keycode, no_overlay: bool) -> Result<bool> {
     let transcriber = hearing.transcriber()?;
     let stop = Stop::on_ctrl_c()?;
@@ -703,6 +798,9 @@ fn dictate(hearing: &Hearing, key: Keycode, no_overlay: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// Prints the controls of the focused app.
+/// @param delay `u64` - seconds to wait first
+/// @return `Result<bool>` - false if there are none
 fn list_elements(delay: u64) -> Result<bool> {
     std::thread::sleep(Duration::from_secs(delay));
     let mut desktop = NativeDesktop::new(None, Detail::Standard, true)?;
@@ -713,6 +811,8 @@ fn list_elements(delay: u64) -> Result<bool> {
     Ok(!elements.is_empty())
 }
 
+/// Prints what works and which services are ready.
+/// @return `bool` - true if the desktop works
 fn doctor() -> bool {
     let ok = desktop::doctor();
     let mut ready = false;
@@ -737,16 +837,17 @@ fn doctor() -> bool {
     ok
 }
 
-/// Adds folders that apps opened from Finder do not search, for `claude`, `codex`, `ant` and `whisper-cli`.
+/// Adds folders to PATH that apps opened from Finder do not search.
 #[cfg(target_os = "macos")]
 fn find_homebrew() {
     let path = std::env::var("PATH").unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
     let path = format!("{path}:/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin");
-    // SAFETY: No other thread runs yet.
     unsafe { std::env::set_var("PATH", path) };
 }
 
+/// Runs the command.
+/// @return `ExitCode` - failure if it did not succeed
 fn main() -> ExitCode {
     let command = Cli::parse().command.unwrap_or(Command::App);
     #[cfg(target_os = "macos")]

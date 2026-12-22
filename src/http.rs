@@ -14,16 +14,24 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 pub type Headers = Vec<(&'static str, String)>;
 
 /// Reads a key from the environment or the system's password store.
+/// @param name `&str` - environment variable
+/// @return `Option<String>` - the key, if there is one
 pub fn key(name: &str) -> Option<String> {
     let set = std::env::var(name).ok().filter(|key| !key.is_empty());
     set.or_else(|| stored(name).ok()?.get_password().ok())
 }
 
+/// Opens an entry of the password store.
+/// @param name `&str` - environment variable
+/// @return `keyring::v1::Result<keyring::v1::Entry>` - the entry
 fn stored(name: &str) -> keyring::v1::Result<keyring::v1::Entry> {
     keyring::v1::Entry::new("ScubaDive", name)
 }
 
-/// Saves a key in the system's password store; an empty one is removed.
+/// Saves a key in the password store, or removes it.
+/// @param name `&str` - environment variable
+/// @param key `&str` - the key, empty to remove it
+/// @return `Result<()>` - an error if it was refused
 pub fn save_key(name: &str, key: &str) -> Result<()> {
     let entry = stored(name).context("no password store here; set the variable instead")?;
     match key.trim() {
@@ -33,17 +41,32 @@ pub fn save_key(name: &str, key: &str) -> Result<()> {
     .context("the password store refused")
 }
 
+/// Builds the header for a key.
+/// @param key `&str` - the key
+/// @return `(&'static str, String)` - name and value
 pub fn bearer(key: &str) -> (&'static str, String) {
     ("authorization", format!("Bearer {key}"))
 }
 
+/// Builds the headers for an optional key.
+/// @param key `Option<&str>` - the key
+/// @return `Headers` - one header, or none
+pub fn authorization(key: Option<&str>) -> Headers {
+    key.map(bearer).into_iter().collect()
+}
+
 /// Joins a checked base URL and a path.
+/// @param base `&str` - service address
+/// @param path `&str` - path below it
+/// @return `Result<String>` - the address
 pub fn endpoint(base: &str, path: &str) -> Result<String> {
     check_url(base)?;
     Ok(format!("{}/{path}", base.trim_end_matches('/')))
 }
 
 /// Rejects plain HTTP except to this computer.
+/// @param url `&str` - the address
+/// @return `Result<()>` - an error if it is not allowed
 pub fn check_url(url: &str) -> Result<()> {
     if url.starts_with("https://") {
         return Ok(());
@@ -63,17 +86,35 @@ pub fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// Sends JSON and reads JSON.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param body `&Value` - what to send
+/// @param stop `&Stop` - ends the wait early
+/// @return `Result<Value>` - the reply
 pub fn post(url: &str, headers: &Headers, body: &Value, stop: &Stop) -> Result<Value> {
     let reply = post_bytes(url, headers, body, stop)?;
     serde_json::from_slice(&reply).context("the service did not return JSON")
 }
 
+/// Sends JSON and reads the whole reply.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param body `&Value` - what to send
+/// @param stop `&Stop` - ends the wait early
+/// @return `Result<Vec<u8>>` - the reply
 pub fn post_bytes(url: &str, headers: &Headers, body: &Value, stop: &Stop) -> Result<Vec<u8>> {
     let body = serde_json::to_vec(body)?;
     post_any(url, headers, "application/json", body, stop)
 }
 
 /// Sends a WAV file and a model name as a form.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param model `&str` - name of the model
+/// @param wav `&[u8]` - the sound file
+/// @param stop `&Stop` - ends the wait early
+/// @return `Result<Vec<u8>>` - the reply
 pub fn post_form(
     url: &str,
     headers: &Headers,
@@ -95,6 +136,13 @@ pub fn post_form(
     post_any(url, headers, &kind, body, stop)
 }
 
+/// Sends any body and reads the whole reply.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param content_type `&str` - kind of body
+/// @param body `Vec<u8>` - what to send
+/// @param stop `&Stop` - ends the wait early
+/// @return `Result<Vec<u8>>` - the reply
 fn post_any(
     url: &str,
     headers: &Headers,
@@ -108,6 +156,11 @@ fn post_any(
 }
 
 /// Posts JSON and returns the reply line by line as it arrives.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param body `&Value` - what to send
+/// @param stop `&Stop` - ends the wait early
+/// @return `Result<Lines>` - the lines
 pub fn post_lines(url: &str, headers: &Headers, body: &Value, stop: &Stop) -> Result<Lines> {
     let body = serde_json::to_vec(body)?;
     request(url, headers, "application/json", body, stop, |body| {
@@ -127,13 +180,20 @@ pub fn post_lines(url: &str, headers: &Headers, body: &Value, stop: &Stop) -> Re
 pub struct Lines(Receiver<Result<String>>);
 
 impl Lines {
+    /// Waits for the next line.
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<String>` - the line
     pub fn next(&self, stop: &Stop) -> Result<String> {
         wait(&self.0, stop, "the reply ended early")
     }
 }
 
 /// Waits for a message from a thread, unless a stop is requested.
-fn wait<T>(from: &Receiver<Result<T>>, stop: &Stop, lost: &str) -> Result<T> {
+/// @param from `&Receiver<Result<T>>` - where it arrives
+/// @param stop `&Stop` - ends the wait early
+/// @param lost `&str` - error if the thread is gone
+/// @return `Result<T>` - the message
+pub(crate) fn wait<T>(from: &Receiver<Result<T>>, stop: &Stop, lost: &str) -> Result<T> {
     loop {
         match from.recv_timeout(Duration::from_millis(50)) {
             Ok(message) => return message,
@@ -144,7 +204,14 @@ fn wait<T>(from: &Receiver<Result<T>>, stop: &Stop, lost: &str) -> Result<T> {
     }
 }
 
-/// Sends a request until it succeeds or cannot, and reads the reply with `read`.
+/// Sends a request and repeats it after passing problems.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param content_type `&str` - kind of body
+/// @param body `Vec<u8>` - what to send
+/// @param stop `&Stop` - ends the wait early
+/// @param read `fn(ureq::Body) -> Result<T>` - reads a good reply
+/// @return `Result<T>` - the reply
 fn request<T: Send + 'static>(
     url: &str,
     headers: &Headers,
@@ -184,9 +251,15 @@ fn request<T: Send + 'static>(
     unreachable!()
 }
 
-/// A status, when to retry, and the reply or the error body.
 type Reply<T> = (u16, Option<Duration>, Result<T, Vec<u8>>);
 
+/// Sends a request from a thread, so that it can be stopped.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param body `Vec<u8>` - what to send
+/// @param stop `&Stop` - ends the wait early
+/// @param read `fn(ureq::Body) -> Result<T>` - reads a good reply
+/// @return `Result<Reply<T>>` - status, time to wait and reply
 fn send<T: Send + 'static>(
     url: &str,
     headers: &Headers,
@@ -203,6 +276,12 @@ fn send<T: Send + 'static>(
     wait(&rx, stop, "the request thread failed")
 }
 
+/// Sends a request once.
+/// @param url `&str` - the address
+/// @param headers `&Headers` - extra headers
+/// @param body `&[u8]` - what to send
+/// @param read `fn(ureq::Body) -> Result<T>` - reads a good reply
+/// @return `Result<Reply<T>>` - status, time to wait and reply
 fn send_blocking<T>(
     url: &str,
     headers: &Headers,

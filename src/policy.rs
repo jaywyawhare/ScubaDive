@@ -1,18 +1,21 @@
-use crate::action::{Action, Chord, MainKey, Modifier, Request};
+use crate::action::{Action, Chord, MainKey, Modifier, Request, web_host};
 
 const LONG_TEXT: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Approvals {
-    /// Ask before every click, drag, keystroke and typed text.
+    #[value(help = "Ask before every click, drag, keystroke and typed text")]
     Each,
-    /// Ask when the model or a local rule says the action may be hard to undo.
+    #[value(help = "Ask when the model or a local rule says the action may be hard to undo")]
     Risky,
-    /// Never ask. Only for a disposable machine.
+    #[value(help = "Never ask. Only for a disposable machine")]
     Auto,
 }
 
-/// Returns why approval is needed, or `None`.
+/// Decides whether the user is asked.
+/// @param mode `Approvals` - when to ask
+/// @param request `&Request` - the action
+/// @return `Option<&'static str>` - why, or none if not
 pub fn needs_approval(mode: Approvals, request: &Request) -> Option<&'static str> {
     if !request.action.changes_state() {
         return None;
@@ -25,7 +28,42 @@ pub fn needs_approval(mode: Approvals, request: &Request) -> Option<&'static str
     }
 }
 
+/// Refuses shortcuts that lock the computer, log out, force-quit or switch consoles.
+/// @param request `&Request` - the action
+/// @return `Option<&'static str>` - why it is never sent, or none
+pub fn never(request: &Request) -> Option<&'static str> {
+    const WHY: &str = "Not run: ScubaDive never sends shortcuts that lock the computer, log out, \
+                       force-quit apps or switch consoles.";
+    let Action::PressKeys { keys } = &request.action else {
+        return None;
+    };
+    let chord = Chord::parse(keys).ok()?;
+    let has = |m: &[Modifier]| {
+        m.len() == chord.modifiers.len() && m.iter().all(|m| chord.modifiers.contains(m))
+    };
+    use MainKey::*;
+    use Modifier::*;
+    let banned = if cfg!(target_os = "macos") {
+        match chord.key {
+            Some(Char('q')) => {
+                has(&[Ctrl, Meta]) || has(&[Meta, Shift]) || has(&[Meta, Alt, Shift])
+            }
+            Some(Escape) => has(&[Meta, Alt]) || has(&[Meta, Alt, Shift]),
+            _ => false,
+        }
+    } else {
+        match chord.key {
+            Some(Char('l')) => has(&[Meta]) || has(&[Ctrl, Alt]),
+            Some(Delete | Backspace | Function(_)) => has(&[Ctrl, Alt]),
+            _ => false,
+        }
+    };
+    banned.then_some(WHY)
+}
+
 /// Applies whatever the model claims.
+/// @param request `&Request` - the action
+/// @return `Option<&'static str>` - why it needs approval, or none
 fn local_rule(request: &Request) -> Option<&'static str> {
     match &request.action {
         Action::Click { .. } if request.target.as_deref().is_some_and(sounds_final) => {
@@ -39,13 +77,26 @@ fn local_rule(request: &Request) -> Option<&'static str> {
             Ok(chord) if harmless(&chord) => None,
             _ => Some("this key or shortcut may submit, delete or close something"),
         },
+        Action::OpenUrl { url } if !web_host(url).is_ok_and(|host| only(url, host)) => {
+            Some("the address is more than a site's name, so it can carry information out")
+        }
         _ => None,
     }
 }
 
-/// Matches English words only.
+/// Tells whether an address is just `host`.
+/// @param url `&str` - the address
+/// @param host `&str` - its host
+/// @return `bool` - true if it is
+fn only(url: &str, host: &str) -> bool {
+    url.trim_end_matches('/').ends_with(&format!("://{host}"))
+}
+
+/// Tells whether a control sounds hard to undo, in English.
+/// @param target `&str` - name of the control
+/// @return `bool` - true if it does
 fn sounds_final(target: &str) -> bool {
-    const WORDS: [&str; 34] = [
+    const WORDS: [&str; 39] = [
         "accept",
         "agree",
         "allow",
@@ -56,6 +107,7 @@ fn sounds_final(target: &str) -> bool {
         "buy",
         "confirm",
         "delete",
+        "deleted",
         "deploy",
         "discard",
         "donate",
@@ -63,11 +115,14 @@ fn sounds_final(target: &str) -> bool {
         "install",
         "merge",
         "order",
+        "overwrite",
         "pay",
+        "permanently",
         "post",
         "publish",
         "purchase",
         "remove",
+        "replace",
         "reply",
         "reset",
         "send",
@@ -77,6 +132,7 @@ fn sounds_final(target: &str) -> bool {
         "subscribe",
         "transfer",
         "trash",
+        "undone",
         "uninstall",
         "unsubscribe",
         "checkout",
@@ -88,6 +144,8 @@ fn sounds_final(target: &str) -> bool {
 }
 
 /// Allowlists shortcuts; all others ask.
+/// @param chord `&Chord` - the shortcut
+/// @return `bool` - true if it is on the list
 fn harmless(chord: &Chord) -> bool {
     use MainKey::*;
     let navigation = matches!(
@@ -110,10 +168,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Builds a request.
+    /// @param name `&str` - tool name
+    /// @param input `serde_json::Value` - tool arguments
+    /// @return `Request` - the request
     fn request(name: &str, input: serde_json::Value) -> Request {
         Request::parse(name, &input).unwrap()
     }
 
+    /// Tells whether a request needs approval.
+    /// @param mode `Approvals` - when to ask
+    /// @param r `&Request` - the request
+    /// @return `bool` - true if it does
     fn asks(mode: Approvals, r: &Request) -> bool {
         needs_approval(mode, r).is_some()
     }
@@ -162,9 +228,40 @@ mod tests {
             ("button \"Delete account…\"", true),
             ("text field \"Sender\"", false),
             ("tab \"Inbox\"", false),
+            ("button \"OK\" in the dialog \"Delete 3 items?\"", true),
+            ("button \"OK\" in the dialog \"Saved.\"", false),
         ] {
             r.target = Some(target.into());
             assert_eq!(asks(Approvals::Risky, &r), expected, "{target}");
+        }
+    }
+
+    #[test]
+    fn addresses_that_can_carry_data_ask() {
+        for (url, expected) in [
+            ("https://example.com", false),
+            ("https://example.com/", false),
+            ("https://example.com/482913", true),
+            ("https://example.com?q=secret", true),
+        ] {
+            let r = request("open_url", json!({"url": url, "consequential": false}));
+            assert_eq!(asks(Approvals::Risky, &r), expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn locking_and_logging_out_are_never_sent() {
+        let keys = |keys: &str| request("press_keys", json!({"keys": keys}));
+        let banned: &[&str] = if cfg!(target_os = "macos") {
+            &["ctrl+cmd+q", "cmd+shift+q", "cmd+option+escape"]
+        } else {
+            &["win+l", "ctrl+alt+delete", "ctrl+alt+f2"]
+        };
+        for k in banned {
+            assert!(never(&keys(k)).is_some(), "{k}");
+        }
+        for k in ["mod+q", "mod+l", "ctrl+alt+t", "escape", "shift+delete"] {
+            assert!(never(&keys(k)).is_none(), "{k}");
         }
     }
 

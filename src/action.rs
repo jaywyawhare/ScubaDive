@@ -6,7 +6,7 @@ pub const MAX_TEXT_CHARS: usize = 4_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
 pub const MAX_SCROLL: i32 = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -78,6 +78,9 @@ pub enum Action {
     OpenApp {
         name: String,
     },
+    OpenUrl {
+        url: String,
+    },
     Draw {
         shape: Shape,
         from: Point,
@@ -102,15 +105,21 @@ pub struct Request {
 }
 
 impl Request {
+    /// Describes the action and its target.
+    /// @return `String` - the sentence
     pub fn describe(&self) -> String {
         self.on_target(self.action.describe())
     }
 
     /// Describes the request without revealing typed text.
+    /// @return `String` - the sentence to speak
     pub fn describe_aloud(&self) -> String {
         self.on_target(self.action.describe_aloud())
     }
 
+    /// Adds the target to a description.
+    /// @param action `String` - what is done
+    /// @return `String` - the description
     fn on_target(&self, action: String) -> String {
         match &self.target {
             Some(target) => format!("{action} on {target}"),
@@ -118,6 +127,10 @@ impl Request {
         }
     }
 
+    /// Reads and checks a tool call.
+    /// @param name `&str` - tool name
+    /// @param input `&Value` - tool arguments
+    /// @return `Result<Self>` - the request, or why it is invalid
     pub fn parse(name: &str, input: &Value) -> Result<Self> {
         let action: Action = serde_json::from_value(json!({ name: input }))
             .map_err(|e| anyhow::anyhow!("invalid `{name}` call: {e}"))?;
@@ -132,6 +145,8 @@ impl Request {
 }
 
 impl Action {
+    /// Checks the limits of every field.
+    /// @return `Result<()>` - an error that names the bad field
     fn validate(&self) -> Result<()> {
         for p in self.points() {
             ensure!(
@@ -141,7 +156,7 @@ impl Action {
         }
         match self {
             Action::Click { count, .. } | Action::ClickElement { count, .. } => {
-                ensure!((1..=3).contains(count), "count must be 1 to 3")
+                ensure!((1..=3).contains(count), "count must be 1 to 3");
             }
             Action::Scroll { amount, .. } => ensure!(
                 (1..=MAX_SCROLL).contains(amount),
@@ -163,12 +178,17 @@ impl Action {
                     && !name.contains(['/', '\\', '\0']),
                 "give the name of an app, not a path"
             ),
+            Action::OpenUrl { url } => {
+                web_host(url)?;
+            }
             Action::Wait { ms } => ensure!(*ms <= MAX_WAIT_MS, "ms must be at most {MAX_WAIT_MS}"),
             _ => {}
         }
         Ok(())
     }
 
+    /// Lists the positions the action uses.
+    /// @return `Vec<Point>` - the positions, in order
     pub fn points(&self) -> Vec<Point> {
         match self {
             Action::Click { at, .. } | Action::Scroll { at, .. } => vec![*at],
@@ -178,7 +198,9 @@ impl Action {
         }
     }
 
-    /// Returns the action with every point converted by `f`.
+    /// Converts every position of the action.
+    /// @param f `impl Fn(Point) -> Result<Point>` - the conversion
+    /// @return `Result<Action>` - the converted action
     pub fn map_points(&self, f: impl Fn(Point) -> Result<Point>) -> Result<Action> {
         let mut out = self.clone();
         match &mut out {
@@ -194,6 +216,7 @@ impl Action {
     }
 
     /// Tells whether the action can change something on the computer.
+    /// @return `bool` - true for clicks, keys, text, apps and addresses
     pub fn changes_state(&self) -> bool {
         matches!(
             self,
@@ -203,9 +226,23 @@ impl Action {
                 | Action::TypeText { .. }
                 | Action::PressKeys { .. }
                 | Action::OpenApp { .. }
+                | Action::OpenUrl { .. }
         )
     }
 
+    /// Tells whether success is expected to be visible.
+    /// @return `bool` - true if the screen should change
+    pub fn shows(&self) -> bool {
+        match self {
+            Action::PressKeys { keys } => {
+                Chord::parse(keys).is_ok_and(|chord| chord.key == Some(MainKey::Enter))
+            }
+            _ => self.changes_state(),
+        }
+    }
+
+    /// Describes the action without typed text or positions.
+    /// @return `String` - the words to speak
     fn describe_aloud(&self) -> String {
         match self {
             Action::TypeText { .. } => "type some text".into(),
@@ -215,6 +252,8 @@ impl Action {
         }
     }
 
+    /// Describes the action in full.
+    /// @return `String` - the description
     pub fn describe(&self) -> String {
         let p = |p: &Point| format!("({:.0}, {:.0})", p.x, p.y);
         match self {
@@ -239,10 +278,31 @@ impl Action {
             Action::Wait { ms } => format!("wait {ms} ms"),
             Action::Look {} => "look at the screen".into(),
             Action::OpenApp { name } => format!("open the app {name:?}"),
+            Action::OpenUrl { url } => format!("open {url}"),
             Action::Draw { label, .. } => format!("draw: {label}"),
             Action::AskUser { question } => format!("ask: {question}"),
             Action::Finish { summary, .. } => format!("finish: {summary}"),
         }
+    }
+}
+
+/// Checks a plain web address.
+/// @param url `&str` - http or https address
+/// @return `Result<&str>` - its host
+pub fn web_host(url: &str) -> Result<&str> {
+    let rest = url.strip_prefix("https://");
+    let rest = rest.or_else(|| url.strip_prefix("http://"));
+    let host = rest.and_then(|r| r.split(['/', '?', '#']).next());
+    let named = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | ':');
+    match host {
+        Some(host)
+            if !host.is_empty()
+                && host.chars().all(named)
+                && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"') =>
+        {
+            Ok(host)
+        }
+        _ => bail!("give a full web address that starts with https:// or http://"),
     }
 }
 
@@ -281,6 +341,9 @@ pub struct Chord {
 }
 
 impl Chord {
+    /// Reads a shortcut such as `mod+shift+t`.
+    /// @param spec `&str` - keys joined by +
+    /// @return `Result<Self>` - the shortcut
     pub fn parse(spec: &str) -> Result<Self> {
         let (mut modifiers, mut key) = (Vec::new(), None);
         for part in spec.split('+').map(|p| p.trim().to_lowercase()) {
@@ -306,6 +369,9 @@ impl Chord {
 }
 
 impl MainKey {
+    /// Reads the name of one key.
+    /// @param s `&str` - lowercase name
+    /// @return `Result<Self>` - the key
     fn parse(s: &str) -> Result<Self> {
         Ok(match s {
             "enter" | "return" => Self::Enter,
@@ -340,13 +406,15 @@ impl MainKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Coordinates {
-    /// Pixels in the screenshot that was sent.
+    #[value(help = "Pixels in the screenshot that was sent")]
     Pixels,
-    /// 0 to 1000 on each axis, which some vision models are trained on.
+    #[value(help = "0 to 1000 on each axis, which some vision models are trained on")]
     Norm1000,
 }
 
 impl Coordinates {
+    /// Tells a model how to give positions.
+    /// @return `&'static str` - text for the prompt
     pub fn explain(self) -> &'static str {
         match self {
             Self::Pixels => {
@@ -369,6 +437,10 @@ pub struct Tool {
 
 impl Tool {
     /// Builds a tool whose every field is required.
+    /// @param name `&'static str` - tool name
+    /// @param description `&'static str` - what it does
+    /// @param fields `Value` - JSON Schema of each field
+    /// @return `Self` - the tool
     pub fn new(name: &'static str, description: &'static str, fields: Value) -> Self {
         let required: Vec<_> = fields.as_object().unwrap().keys().cloned().collect();
         Self {
@@ -380,7 +452,10 @@ impl Tool {
     }
 }
 
-/// Builds the tool definitions in a fixed order, so providers can cache them.
+/// Builds the tool definitions in a fixed order.
+/// @param elements `bool` - offer click_element
+/// @param guide `bool` - offer draw
+/// @return `Vec<Tool>` - the tools
 pub fn tools(elements: bool, guide: bool) -> Vec<Tool> {
     let num = || json!({"type": "number"});
     let point = || {
@@ -445,6 +520,11 @@ pub fn tools(elements: bool, guide: bool) -> Vec<Tool> {
             "open_app",
             "Open an app, or bring it to the front, by its name.",
             json!({"name": {"type": "string"}, "why": why(), "consequential": consequential()}),
+        ),
+        tool(
+            "open_url",
+            "Open a web address in the default browser.",
+            json!({"url": {"type": "string"}, "why": why(), "consequential": consequential()}),
         ),
         tool(
             "look",
@@ -515,6 +595,7 @@ mod tests {
             ("press_keys", json!({"keys": "mod+s"})),
             ("wait", json!({"ms": 10})),
             ("open_app", json!({"name": "Notes"})),
+            ("open_url", json!({"url": "https://example.com/a?b=c"})),
             ("look", json!({"why": "check"})),
             ("ask_user", json!({"question": "?"})),
             ("finish", json!({"success": true, "summary": "ok"})),

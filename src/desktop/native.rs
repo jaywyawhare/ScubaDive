@@ -8,7 +8,10 @@ use crate::{
     screen::{Area, Detail, Shot},
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{thread::sleep, time::Duration};
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 use xcap::{Monitor, Window};
 
 pub struct NativeDesktop {
@@ -19,6 +22,11 @@ pub struct NativeDesktop {
 }
 
 impl NativeDesktop {
+    /// Opens a monitor and the input devices.
+    /// @param monitor `Option<usize>` - its number, or none for the main one
+    /// @param detail `Detail` - screenshot size
+    /// @param prompt `bool` - may open the permission dialog
+    /// @return `Result<Self>` - the desktop
     pub fn new(monitor: Option<usize>, detail: Detail, prompt: bool) -> Result<Self> {
         prepare();
         ensure!(
@@ -36,6 +44,9 @@ impl NativeDesktop {
         })
     }
 
+    /// Moves the pointer and checks that it arrived.
+    /// @param p `Point` - OS coordinates
+    /// @return `Result<()>` - an error if it did not arrive
     fn move_to(&mut self, p: Point) -> Result<()> {
         self.input.move_to(p)?;
         sleep(Duration::from_millis(60));
@@ -48,6 +59,9 @@ impl NativeDesktop {
         Ok(())
     }
 
+    /// Clicks once.
+    /// @param button `MouseButton` - the button
+    /// @return `Result<()>` - an error if it was not sent
     fn click(&mut self, button: MouseButton) -> Result<()> {
         let pressed = self.input.button(button, true);
         sleep(Duration::from_millis(30));
@@ -56,6 +70,10 @@ impl NativeDesktop {
         pressed.and(released)
     }
 
+    /// Drags with the left button.
+    /// @param from `Point` - where to press
+    /// @param to `Point` - where to release
+    /// @return `Result<()>` - an error if it was not sent
     fn drag(&mut self, from: Point, to: Point) -> Result<()> {
         const STEPS: u32 = 20;
         self.move_to(from)?;
@@ -71,7 +89,9 @@ impl NativeDesktop {
         moved.and(released)
     }
 
-    /// Types text with real Enter and Tab keys, because X11 drops them from plain text.
+    /// Types text, with real Enter and Tab keys.
+    /// @param text `&str` - the text
+    /// @return `Result<()>` - an error if it was not typed
     fn write(&mut self, text: &str) -> Result<()> {
         for part in text
             .replace("\r\n", "\n")
@@ -94,6 +114,9 @@ impl NativeDesktop {
         Ok(())
     }
 
+    /// Presses a shortcut and releases every key.
+    /// @param chord `&Chord` - the shortcut
+    /// @return `Result<()>` - an error if it was not sent
     fn press(&mut self, chord: &Chord) -> Result<()> {
         let modifiers = chord.modifiers.iter().map(|m| AnyKey::Modifier(*m));
         let mut held = Vec::new();
@@ -179,6 +202,7 @@ impl Desktop for NativeDesktop {
             Action::TypeText { text } => self.write(text)?,
             Action::PressKeys { keys } => self.press(&Chord::parse(keys)?)?,
             Action::OpenApp { name } => open_app(name)?,
+            Action::OpenUrl { url } => open_url(url)?,
             _ => bail!("`{}` is not a desktop action", action.describe()),
         }
         Ok(())
@@ -186,11 +210,24 @@ impl Desktop for NativeDesktop {
 }
 
 /// Opens an app by name, never by path.
+/// @param name `&str` - name of the app
+/// @return `Result<()>` - an error if it did not open
 #[cfg(target_os = "macos")]
 fn open_app(name: &str) -> Result<()> {
     run(std::process::Command::new("/usr/bin/open").args(["-a", name]))
 }
 
+/// Opens a checked web address in the default browser.
+/// @param url `&str` - the address
+/// @return `Result<()>` - an error if it did not open
+#[cfg(target_os = "macos")]
+fn open_url(url: &str) -> Result<()> {
+    run(std::process::Command::new("/usr/bin/open").arg(url))
+}
+
+/// Opens an app by name, never by path.
+/// @param name `&str` - name of the app
+/// @return `Result<()>` - an error if it did not open
 #[cfg(target_os = "windows")]
 fn open_app(name: &str) -> Result<()> {
     const SCRIPT: &str = "$app = Get-StartApps | Where-Object Name -eq $env:SCUBADIVE_APP | \
@@ -199,20 +236,50 @@ fn open_app(name: &str) -> Result<()> {
     run(crate::speech::powershell(SCRIPT).env("SCUBADIVE_APP", name))
 }
 
+/// Opens a checked web address in the default browser.
+/// @param url `&str` - the address
+/// @return `Result<()>` - an error if it did not open
+#[cfg(target_os = "windows")]
+fn open_url(url: &str) -> Result<()> {
+    const SCRIPT: &str = "Start-Process $env:SCUBADIVE_URL";
+    run(crate::speech::powershell(SCRIPT).env("SCUBADIVE_URL", url))
+}
+
+/// Opens an app by name, never by path.
+/// @param name `&str` - name of the app
+/// @return `Result<()>` - an error if it did not open
 #[cfg(target_os = "linux")]
 fn open_app(name: &str) -> Result<()> {
-    use std::{env, process::Stdio};
+    use std::env;
     let home = env::var("HOME").unwrap_or_default();
     let own = env::var("XDG_DATA_HOME").unwrap_or(format!("{home}/.local/share"));
     let shared = env::var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into());
     let entries: Vec<_> = std::iter::once(own.as_str())
         .chain(shared.split(':'))
         .filter_map(|folder| std::fs::read_dir(format!("{folder}/applications")).ok())
-        .flat_map(|files| files.flatten())
+        .flat_map(Iterator::flatten)
         .filter_map(|file| launcher(&std::fs::read_to_string(file.path()).ok()?))
         .collect();
     let command = pick_app(&entries, name).with_context(|| format!("no app called {name:?}"))?;
     let (program, args) = command.split_first().context("that app has no command")?;
+    start(program, args)
+}
+
+/// Opens a checked web address in the default browser.
+/// @param url `&str` - the address
+/// @return `Result<()>` - an error if it did not open
+#[cfg(target_os = "linux")]
+fn open_url(url: &str) -> Result<()> {
+    start("xdg-open", &[url.to_owned()])
+}
+
+/// Starts a program without waiting for it.
+/// @param program `&str` - its name
+/// @param args `&[String]` - its arguments
+/// @return `Result<()>` - an error if it did not start
+#[cfg(target_os = "linux")]
+fn start(program: &str, args: &[String]) -> Result<()> {
+    use std::process::Stdio;
     std::process::Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -223,7 +290,9 @@ fn open_app(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reads an app's name and command from its desktop entry, unless it is hidden.
+/// Reads a desktop entry, unless it is hidden.
+/// @param entry `&str` - text of the file
+/// @return `Option<(String, Vec<String>)>` - the app's name and command
 #[cfg(any(target_os = "linux", test))]
 fn launcher(entry: &str) -> Option<(String, Vec<String>)> {
     let main = entry.split_once("[Desktop Entry]")?.1;
@@ -241,7 +310,10 @@ fn launcher(entry: &str) -> Option<(String, Vec<String>)> {
     Some((value("Name")?.to_lowercase(), words.collect()))
 }
 
-/// Prefers the exact name, then one that starts with it, such as "Firefox ESR".
+/// Finds an app by its name or the start of it.
+/// @param entries `&'a [(String, Vec<String>)]` - names and commands
+/// @param name `&str` - name to find
+/// @return `Option<&'a [String]>` - its command
 #[cfg(any(target_os = "linux", test))]
 fn pick_app<'a>(entries: &'a [(String, Vec<String>)], name: &str) -> Option<&'a [String]> {
     let name = name.to_lowercase();
@@ -251,6 +323,9 @@ fn pick_app<'a>(entries: &'a [(String, Vec<String>)], name: &str) -> Option<&'a 
     found.map(|(_, command)| command.as_slice())
 }
 
+/// Runs a command to its end.
+/// @param command `&mut std::process::Command` - the command
+/// @return `Result<()>` - an error with what it printed
 #[cfg(not(target_os = "linux"))]
 fn run(command: &mut std::process::Command) -> Result<()> {
     let output = command.output()?;
@@ -260,6 +335,7 @@ fn run(command: &mut std::process::Command) -> Result<()> {
 }
 
 /// Names the app with keyboard focus.
+/// @return `Option<String>` - its name and process
 pub fn focus() -> Option<String> {
     if super::is_wayland() {
         return elements::focused_app();
@@ -273,21 +349,29 @@ pub fn focus() -> Option<String> {
 }
 
 /// Types into the focused app; not for Wayland.
+/// @param text `&str` - the text
+/// @return `Result<()>` - an error if it was not typed
 pub fn type_text(text: &str) -> Result<()> {
     EnigoInput::new(true)?.text(text)
 }
 
+/// Returns the place of a monitor.
+/// @param monitor `Option<usize>` - its number, or none for the main one
+/// @return `Result<Area>` - its area in OS coordinates
 pub fn monitor_area(monitor: Option<usize>) -> Result<Area> {
     prepare();
     area(&pick_monitor(monitor)?)
 }
 
+/// Finds the window with focus.
+/// @return `Option<Window>` - the window, if there is one
 pub(super) fn focused_window() -> Option<Window> {
     let mut windows = Window::all().ok()?.into_iter();
     windows.find(|w| w.is_focused().unwrap_or(false))
 }
 
-/// Asks Sway where the focused window is; other compositors do not say.
+/// Asks Sway where the focused window is.
+/// @return `Option<Placement>` - its place, if Sway answers
 fn window_placement() -> Option<Placement> {
     let output = std::process::Command::new("swaymsg")
         .args(["--raw", "--type", "get_tree"])
@@ -306,6 +390,9 @@ fn window_placement() -> Option<Placement> {
     })
 }
 
+/// Finds the focused window in Sway's tree.
+/// @param node `&serde_json::Value` - part of the tree
+/// @return `Option<&serde_json::Value>` - the window, if it is in there
 fn focused_node(node: &serde_json::Value) -> Option<&serde_json::Value> {
     if node["focused"] == true && node["pid"].is_number() {
         return Some(node);
@@ -318,6 +405,9 @@ fn focused_node(node: &serde_json::Value) -> Option<&serde_json::Value> {
         .find_map(focused_node)
 }
 
+/// Finds a monitor.
+/// @param index `Option<usize>` - its number, or none for the main one
+/// @return `Result<Monitor>` - the monitor
 fn pick_monitor(index: Option<usize>) -> Result<Monitor> {
     let mut monitors = Monitor::all().context("could not list monitors")?;
     let index = match index {
@@ -335,6 +425,8 @@ fn pick_monitor(index: Option<usize>) -> Result<Monitor> {
 }
 
 /// Returns a function that captures the monitor.
+/// @param monitor `Option<usize>` - its number, or none for the main one
+/// @return `Result<impl FnMut() -> Result<Shot>>` - the function
 pub fn camera(monitor: Option<usize>) -> Result<impl FnMut() -> Result<Shot>> {
     prepare();
     let monitor = pick_monitor(monitor)?;
@@ -342,6 +434,11 @@ pub fn camera(monitor: Option<usize>) -> Result<impl FnMut() -> Result<Shot>> {
     Ok(move || Shot::new(monitor.capture_image()?, area, Detail::Frame))
 }
 
+/// Opens the best input device for this session.
+/// @param area `Area` - place of the monitor
+/// @param monitors `usize` - how many there are
+/// @param prompt `bool` - may open the permission dialog
+/// @return `Result<Box<dyn Input>>` - the input
 #[cfg(target_os = "linux")]
 fn open_input(area: Area, monitors: usize, prompt: bool) -> Result<Box<dyn Input>> {
     if !super::is_wayland() {
@@ -367,12 +464,19 @@ fn open_input(area: Area, monitors: usize, prompt: bool) -> Result<Box<dyn Input
     }
 }
 
+/// Opens the best input device for this session.
+/// @param _ `Area` - not used here
+/// @param _ `usize` - not used here
+/// @param prompt `bool` - may open the permission dialog
+/// @return `Result<Box<dyn Input>>` - the input
 #[cfg(not(target_os = "linux"))]
 fn open_input(_: Area, _: usize, prompt: bool) -> Result<Box<dyn Input>> {
     Ok(Box::new(EnigoInput::new(prompt)?))
 }
 
-/// Returns 1 if the monitor states no scale.
+/// Returns the scale of a monitor.
+/// @param monitor `&Monitor` - the monitor
+/// @return `f64` - 1 if it states none
 fn scale(monitor: &Monitor) -> f64 {
     match monitor.scale_factor() {
         Ok(s) if s > 0.0 => s.into(),
@@ -380,7 +484,9 @@ fn scale(monitor: &Monitor) -> f64 {
     }
 }
 
-/// Returns the monitor in points on macOS and Wayland, in pixels elsewhere.
+/// Returns a monitor in points on macOS and Wayland, in pixels elsewhere.
+/// @param monitor `&Monitor` - the monitor
+/// @return `Result<Area>` - its area
 fn area(monitor: &Monitor) -> Result<Area> {
     let scale = if cfg!(target_os = "linux") && !super::is_wayland() {
         scale(monitor)
@@ -401,22 +507,22 @@ fn prepare() {
     let _ = enigo::set_dpi_awareness();
 }
 
-/// Checks for permission, because macOS captures an empty desktop without it.
+/// Tells whether the screen may be captured.
+/// @return `bool` - true if it may
 #[cfg(target_os = "macos")]
-fn screen_permission() -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        safe fn CGPreflightScreenCaptureAccess() -> bool;
-    }
-    CGPreflightScreenCaptureAccess()
+pub fn screen_permission() -> bool {
+    core_graphics::access::ScreenCaptureAccess.preflight()
 }
 
+/// Tells whether the screen may be captured.
+/// @return `bool` - true if it may
 #[cfg(not(target_os = "macos"))]
-fn screen_permission() -> bool {
+pub fn screen_permission() -> bool {
     true
 }
 
 /// Prints what works here without moving or pressing anything.
+/// @return `bool` - true if everything works
 pub fn doctor() -> bool {
     prepare();
     let mut ok = true;
@@ -453,11 +559,22 @@ pub fn doctor() -> bool {
                         .into(),
                 }),
             );
+            let start = Instant::now();
+            let shot = desktop.look();
+            let taken = start.elapsed();
             report(
                 "capture",
-                desktop
-                    .look()
-                    .map(|s| format!("screenshot of {}x{}", s.size().0, s.size().1)),
+                shot.and_then(|s| {
+                    let start = Instant::now();
+                    let size = s.jpeg()?.len() / 1024;
+                    Ok(format!(
+                        "screenshot of {}x{} in {} ms, {size} KB JPEG in {} ms",
+                        s.size().0,
+                        s.size().1,
+                        taken.as_millis(),
+                        start.elapsed().as_millis()
+                    ))
+                }),
             );
             report(
                 "focus",
@@ -465,8 +582,10 @@ pub fn doctor() -> bool {
                     .focus()
                     .context("cannot tell which app has focus; that check will be skipped"),
             );
+            let start = Instant::now();
             let controls = desktop.elements().len();
-            println!("note  accessibility: {controls} controls in the focused app");
+            let took = start.elapsed().as_millis();
+            println!("note  accessibility: {controls} controls in the focused app in {took} ms");
         }
         Err(e) => report("capture and input", Err(e)),
     }

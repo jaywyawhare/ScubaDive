@@ -8,13 +8,15 @@ use crate::{
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-/// Stands in for an absent person with a second model that has not seen the conversation.
 pub struct Reviewer<'a> {
     pub task: String,
     pub stop: Stop,
     pub connect: &'a dyn Fn() -> Result<Box<dyn Provider>>,
 }
 
+/// Builds the instructions for the reviewer.
+/// @param coordinates `Coordinates` - how the model gives positions
+/// @return `String` - the prompt
 pub fn system_prompt(coordinates: Coordinates) -> String {
     format!(
         "Another model operates a computer for a user who is away. You check one action before it \
@@ -29,6 +31,8 @@ pub fn system_prompt(coordinates: Coordinates) -> String {
     )
 }
 
+/// Builds the one tool of the reviewer.
+/// @return `Vec<Tool>` - the tool
 pub fn tools() -> Vec<Tool> {
     vec![Tool::new(
         "decide",
@@ -39,6 +43,11 @@ pub fn tools() -> Vec<Tool> {
 }
 
 impl Reviewer<'_> {
+    /// Asks the second model.
+    /// @param request `&Request` - the action
+    /// @param reason `&str` - why it needs approval
+    /// @param shot `&Shot` - the screen now
+    /// @return `Result<Value>` - its decision
     fn review(&self, request: &Request, reason: &str, shot: &Shot) -> Result<Value> {
         let mut provider = (self.connect)()?;
         provider.start(&View {

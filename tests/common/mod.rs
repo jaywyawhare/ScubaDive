@@ -3,8 +3,12 @@ use std::{
     net::TcpListener,
 };
 
-/// Answers one HTTP request and returns its lowercase head and its body.
-pub fn answer(listener: &TcpListener, status: u16, reply: &[u8]) -> (String, Vec<u8>) {
+/// Answers one HTTP request.
+/// @param listener `&TcpListener` - the server
+/// @param status `u16` - HTTP status
+/// @param reply `&[u8]` - the content
+/// @return `(String, Vec<u8>)` - its lowercase head and its body
+pub(crate) fn answer(listener: &TcpListener, status: u16, reply: &[u8]) -> (String, Vec<u8>) {
     let (mut stream, _) = listener.accept().unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut head = String::new();

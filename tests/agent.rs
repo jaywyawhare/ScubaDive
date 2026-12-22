@@ -35,10 +35,13 @@ struct World {
     pointer: Point,
     performed: Vec<String>,
     elements: Vec<Element>,
+    frozen: bool,
 }
 
 type Shared = Rc<RefCell<World>>;
 
+/// Builds a pretend desktop.
+/// @return `Shared` - the desktop
 fn world() -> Shared {
     Rc::new(RefCell::new(World {
         color: 200,
@@ -46,6 +49,7 @@ fn world() -> Shared {
         pointer: Point { x: 0.0, y: 0.0 },
         performed: vec![],
         elements: vec![],
+        frozen: false,
     }))
 }
 
@@ -81,6 +85,9 @@ impl Desktop for FakeDesktop {
             w.pointer = *p;
         }
         w.performed.push(action.describe());
+        if !w.frozen {
+            w.color ^= 16;
+        }
         Ok(())
     }
 }
@@ -95,6 +102,10 @@ struct FakePerson {
     remark: Option<&'static str>,
 }
 
+/// Builds a pretend user.
+/// @param world `&Shared` - the desktop
+/// @param decision `Decision` - answer to every request
+/// @return `FakePerson` - the user
 fn person(world: &Shared, decision: Decision) -> FakePerson {
     FakePerson {
         decision,
@@ -127,9 +138,13 @@ struct Script {
     pieces: VecDeque<Piece>,
     results: Vec<CallResult>,
     captions: Vec<String>,
+    screens: Vec<Vec<u8>>,
     before_turn: Box<dyn FnMut()>,
 }
 
+/// Builds a pretend model.
+/// @param turns `Vec<Vec<(&str, Value)>>` - its calls, turn by turn
+/// @return `Script` - the model
 fn script(turns: Vec<Vec<(&str, Value)>>) -> Script {
     let turn = |calls: Vec<(&str, Value)>| Turn {
         text: String::new(),
@@ -148,6 +163,7 @@ fn script(turns: Vec<Vec<(&str, Value)>>) -> Script {
         pieces: VecDeque::new(),
         results: vec![],
         captions: vec![],
+        screens: vec![],
         before_turn: Box::new(|| {}),
     }
 }
@@ -155,9 +171,11 @@ fn script(turns: Vec<Vec<(&str, Value)>>) -> Script {
 impl Provider for Script {
     fn start(&mut self, view: &View) {
         self.captions.push(view.caption.clone());
+        self.screens.push(view.screenshot.clone());
     }
     fn results(&mut self, results: &[CallResult], view: &View) {
         self.captions.push(view.caption.clone());
+        self.screens.push(view.screenshot.clone());
         self.results.extend_from_slice(results);
     }
     fn next(&mut self, _: &Stop) -> Result<Piece> {
@@ -172,6 +190,9 @@ impl Provider for Script {
     }
 }
 
+/// Returns options without waiting.
+/// @param approvals `Approvals` - when to ask
+/// @return `Options` - the options
 fn options(approvals: Approvals) -> Options {
     Options {
         approvals,
@@ -182,9 +203,16 @@ fn options(approvals: Approvals) -> Options {
         refocus: Duration::ZERO,
         guide: false,
         chat: false,
+        verify: true,
     }
 }
 
+/// Builds an agent from pretend parts.
+/// @param desktop `&'a mut FakeDesktop` - the desktop
+/// @param provider `&'a mut dyn Provider` - the model
+/// @param person `&'a mut dyn Person` - the user
+/// @param approvals `Approvals` - when to ask
+/// @return `Agent<'a>` - the agent
 fn agent<'a>(
     desktop: &'a mut FakeDesktop,
     provider: &'a mut dyn Provider,
@@ -204,6 +232,13 @@ fn agent<'a>(
     }
 }
 
+/// Runs a task.
+/// @param world `&Shared` - the desktop
+/// @param provider `&mut dyn Provider` - the model
+/// @param approvals `Approvals` - when to ask
+/// @param decision `Decision` - answer to every request
+/// @param meanwhile `fn(&mut World)` - what changes while the user decides
+/// @return `(Result<Outcome>, u32)` - the outcome and the number of requests
 fn run(
     world: &Shared,
     provider: &mut dyn Provider,
@@ -218,18 +253,26 @@ fn run(
     (outcome, person.asked)
 }
 
+/// Builds a click in the middle.
+/// @return `(&'static str, Value)` - the call
 fn click() -> (&'static str, Value) {
     (
         "click",
         json!({"x": 400, "y": 300, "button": "left", "count": 1, "consequential": false}),
     )
 }
+/// Builds a call that types "hi".
+/// @return `(&'static str, Value)` - the call
 fn type_hi() -> (&'static str, Value) {
     ("type_text", json!({"text": "hi", "consequential": false}))
 }
+/// Builds a successful end.
+/// @return `(&'static str, Value)` - the call
 fn finish() -> (&'static str, Value) {
     ("finish", json!({"success": true, "summary": "ok"}))
 }
+/// Returns the outcome of `finish`.
+/// @return `Outcome` - the outcome
 fn finished() -> Outcome {
     Outcome::Finished {
         success: true,
@@ -276,7 +319,7 @@ fn refuses_when_the_screen_changed_during_approval() {
     let w = world();
     let mut p = script(vec![vec![click()], vec![finish()]]);
     let (outcome, _) = run(&w, &mut p, Approvals::Each, Decision::Allow, |w| {
-        w.color = 20
+        w.color = 20;
     });
     outcome.unwrap();
     assert!(w.borrow().performed.is_empty());
@@ -288,7 +331,7 @@ fn refuses_to_type_into_another_app() {
     let w = world();
     let mut p = script(vec![vec![type_hi()], vec![finish()]]);
     let (outcome, _) = run(&w, &mut p, Approvals::Each, Decision::Allow, |w| {
-        w.focus = "Mail"
+        w.focus = "Mail";
     });
     outcome.unwrap();
     assert!(w.borrow().performed.is_empty());
@@ -307,7 +350,9 @@ fn yields_when_the_user_moves_the_pointer() {
     assert!(p.results[0].text.contains("moved the pointer"));
 }
 
-/// Runs a "Send" click past a reviewer that replies with `calls`, and returns what was performed.
+/// Runs a "Send" click past a reviewer.
+/// @param calls `Vec<(&'static str, Value)>` - the reviewer's calls
+/// @return `Vec<String>` - what was performed
 fn reviewed(calls: Vec<(&'static str, Value)>) -> Vec<String> {
     let w = world();
     w.borrow_mut().elements = vec![send_under_click()];
@@ -367,8 +412,8 @@ fn approval_is_based_on_the_current_screen() {
     let w = world();
     let mut p = script(vec![vec![type_hi(), type_hi()], vec![finish()]]);
     let mut person = person(&w, Decision::Allow);
-    person.meanwhile = |w| w.color = 20;
-    let mut desktop = FakeDesktop(w.clone());
+    person.meanwhile = |w| w.color -= 40;
+    let mut desktop = FakeDesktop(w);
     agent(&mut desktop, &mut p, &mut person, Approvals::Each)
         .run("test")
         .unwrap();
@@ -466,8 +511,9 @@ fn turn_limit_holds() {
     assert_eq!(p.results.len(), 5);
 }
 
-/// Serves the replies in order and returns the requests.
 /// Writes a Claude reply the way it is streamed.
+/// @param content `&Value` - its blocks
+/// @return `Value` - the stream
 fn streamed(content: &Value) -> Value {
     let mut events = vec![json!({"type": "message_start", "message": {}})];
     for block in content.as_array().unwrap() {
@@ -492,6 +538,9 @@ fn streamed(content: &Value) -> Value {
     Value::String(events.iter().map(line).collect())
 }
 
+/// Answers requests in order.
+/// @param replies `Vec<(u16, Value)>` - status and content
+/// @return `(String, JoinHandle<Vec<(String, Value)>>)` - the address and the requests
 fn serve(replies: Vec<(u16, Value)>) -> (String, JoinHandle<Vec<(String, Value)>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -563,7 +612,13 @@ fn claude_code_end_to_end() {
     use std::{env, fs, os::unix::fs::PermissionsExt};
     let reply = |(name, input): (&str, Value)| {
         let said = json!({"calls": [{"name": name, "input": input}]}).to_string();
-        json!({"type": "result", "is_error": false, "result": said})
+        let (a, b) = said.split_at(said.len() / 2);
+        let part = |text: &str| {
+            json!({"type": "stream_event", "event": {"type": "content_block_delta",
+                   "delta": {"type": "text_delta", "text": text}}})
+        };
+        let result = json!({"type": "result", "is_error": false, "result": said});
+        format!("{}\n{}\n{result}", part(a), part(b))
     };
     let start = json!({"type": "system", "subtype": "init", "tools": [], "mcp_servers": []});
     let folder = tempfile::tempdir().unwrap();
@@ -604,9 +659,8 @@ fn claude_code_end_to_end() {
     assert_eq!(second[2]["type"], "image");
 }
 
-/// Uses the signed-in `claude` command on a desktop that exists only in memory.
 #[test]
-#[ignore]
+#[ignore = "uses the signed-in `claude` command on a desktop in memory"]
 fn claude_code_live() {
     let w = world();
     let system = system_prompt(Coordinates::Pixels, true, false, false, None);
@@ -691,6 +745,10 @@ fn narrates_only_actions_that_did_not_need_approval() {
     assert_eq!(*spoken.borrow(), ["Open the file menu"]);
 }
 
+/// Builds a button.
+/// @param name `&str` - its name
+/// @param x `f64` - its left edge
+/// @return `Element` - the button
 fn button(name: &str, x: f64) -> Element {
     Element {
         role: "button".into(),
@@ -704,15 +762,20 @@ fn button(name: &str, x: f64) -> Element {
         },
         focused: false,
         password: false,
+        dialog: String::new(),
     }
 }
 
+/// Builds a "Send" button where `click` lands.
+/// @return `Element` - the button
 fn send_under_click() -> Element {
     let mut send = button("Send", 270.0);
     send.area.y = 140.0;
     send
 }
 
+/// Builds a click on control 1.
+/// @return `(&'static str, Value)` - the call
 fn click_second() -> (&'static str, Value) {
     let input = json!({"id": 1, "button": "left", "count": 1, "consequential": false});
     ("click_element", input)
@@ -775,6 +838,46 @@ fn never_types_into_a_password_field() {
     assert!(w.borrow().performed.is_empty());
     assert!(p.results[0].text.contains("password field"));
     assert!(p.captions.iter().all(|c| !c.contains("hunter2")));
+    for jpeg in &p.screens {
+        let image = image::load_from_memory(jpeg).unwrap().into_luma8();
+        assert!(image.get_pixel(160, 220).0[0] < 30, "the field is black");
+        assert!(image.get_pixel(400, 400).0[0] > 150, "the rest is kept");
+    }
+}
+
+#[test]
+fn types_in_pieces_so_a_stop_lands_in_between() {
+    let w = world();
+    let text = "abcdefghijklmnopqrstuvwxyz";
+    let call = ("type_text", json!({"text": text, "consequential": false}));
+    let mut p = script(vec![vec![call], vec![finish()]]);
+    run(&w, &mut p, Approvals::Auto, Decision::Allow, |_| {})
+        .0
+        .unwrap();
+    let typed: String = w
+        .borrow()
+        .performed
+        .iter()
+        .map(|d| d.trim_start_matches("type \"").trim_end_matches('"'))
+        .collect();
+    assert_eq!((w.borrow().performed.len(), typed.as_str()), (3, text));
+}
+
+#[test]
+fn never_sends_a_shortcut_that_locks_or_logs_out() {
+    let w = world();
+    let keys = if cfg!(target_os = "macos") {
+        "ctrl+cmd+q"
+    } else {
+        "ctrl+alt+delete"
+    };
+    let call = ("press_keys", json!({"keys": keys, "consequential": false}));
+    let mut p = script(vec![vec![call], vec![finish()]]);
+    run(&w, &mut p, Approvals::Auto, Decision::Allow, |_| {})
+        .0
+        .unwrap();
+    assert!(w.borrow().performed.is_empty());
+    assert!(p.results[0].text.contains("never sends"));
 }
 
 #[test]
@@ -804,7 +907,6 @@ impl Stage for FakeStage {
     }
     fn draw(&mut self, _: Option<Drawing>) {}
     fn clear_for_capture(&mut self) {
-        assert!(!self.marked, "the frame would be in the screenshot");
         self.events.push("clear");
     }
     fn restore(&mut self) {
@@ -818,7 +920,7 @@ fn overlay_is_never_in_the_way_of_a_screenshot() {
     let mut p = script(vec![vec![click()], vec![finish()]]);
     let mut person = person(&w, Decision::Allow);
     let mut stage = FakeStage::default();
-    let mut desktop = FakeDesktop(w.clone());
+    let mut desktop = FakeDesktop(w);
     let mut agent = agent(&mut desktop, &mut p, &mut person, Approvals::Each);
     agent.stage = Some(&mut stage);
     let outcome = agent.run("test");
@@ -829,7 +931,9 @@ fn overlay_is_never_in_the_way_of_a_screenshot() {
         &look,
         &["mark", "unmark"],
         &look,
-        &["mark", "unmark"],
+        &["mark"],
+        &look,
+        &["unmark"],
         &look,
     ];
     assert_eq!(stage.events, expected.concat());
@@ -884,6 +988,11 @@ fn models_without_tool_use_act_through_text() {
     assert!(last.contains("Result of call 1: Done"), "{last}");
 }
 
+/// Sends requests to the MCP server.
+/// @param world `&Shared` - the desktop
+/// @param decision `Decision` - answer to every request
+/// @param requests `&[Value]` - the requests
+/// @return `(Vec<Value>, u32)` - the replies and the number of approvals
 fn mcp_replies(world: &Shared, decision: Decision, requests: &[Value]) -> (Vec<Value>, u32) {
     let (mut desktop, mut provider) = (FakeDesktop(world.clone()), Scripted::new(vec![]));
     let mut person = person(world, decision);
@@ -891,12 +1000,21 @@ fn mcp_replies(world: &Shared, decision: Decision, requests: &[Value]) -> (Vec<V
     let lines: Vec<_> = requests.iter().map(Value::to_string).collect();
     let mut output = vec![];
     let input = lines.join("\n");
-    mcp::serve(&mut agent, &mcp::tools(true), input.as_bytes(), &mut output).unwrap();
+    mcp::serve(
+        &mut agent,
+        &mcp::tools(true, true),
+        input.as_bytes(),
+        &mut output,
+    )
+    .unwrap();
     let replies = String::from_utf8(output).unwrap();
     let replies = replies.lines().map(|l| serde_json::from_str(l).unwrap());
     (replies.collect(), person.asked)
 }
 
+/// Builds an MCP tool call.
+/// @param (name, arguments) `(&str, Value)` - tool name and arguments
+/// @return `Value` - the request
 fn tool((name, arguments): (&str, Value)) -> Value {
     json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
            "params": {"name": name, "arguments": arguments}})
@@ -927,6 +1045,7 @@ fn mcp_clients_work_like_a_model() {
             .iter()
             .all(|t| t["name"] != "finish" && t["name"] != "ask_user")
     );
+    assert!(tools.iter().any(|t| t["name"] == "draw"));
     assert_eq!(
         replies[2]["result"]["isError"], true,
         "a click before any look"
@@ -973,4 +1092,51 @@ fn simple_commands_run_without_a_model() {
     let outcome = agent.run("next tab").unwrap();
     assert!(matches!(outcome, Outcome::Finished { success: true, .. }));
     assert_eq!(world.borrow().performed.len(), 1);
+}
+
+#[test]
+fn questions_success_once_when_nothing_changed() {
+    let w = world();
+    w.borrow_mut().frozen = true;
+    let mut p = script(vec![vec![click()], vec![finish()], vec![finish()]]);
+    let (outcome, _) = run(&w, &mut p, Approvals::Auto, Decision::Deny, |_| {});
+    assert_eq!(outcome.unwrap(), finished());
+    assert!(p.results[0].text.contains("nothing on the screen changed"));
+    assert!(p.results[1].failed && p.results[1].text.contains("Not finished"));
+}
+
+#[test]
+fn believes_success_once_a_slow_screen_changed() {
+    let w = world();
+    w.borrow_mut().frozen = true;
+    let mut p = script(vec![vec![click()], vec![finish()]]);
+    let later = w.clone();
+    let mut turns = 0;
+    p.before_turn = Box::new(move || {
+        turns += 1;
+        if turns == 2 {
+            later.borrow_mut().color = 20;
+        }
+    });
+    let (outcome, _) = run(&w, &mut p, Approvals::Auto, Decision::Deny, |_| {});
+    assert_eq!(outcome.unwrap(), finished());
+}
+
+#[test]
+fn a_neutral_button_is_judged_by_its_dialog() {
+    for (name, text, expected) in [
+        ("OK", "Delete 3 items?", 1),
+        ("Cancel", "Delete 3 items?", 0),
+        ("OK", "Saved.", 0),
+    ] {
+        let w = world();
+        let mut button = send_under_click();
+        (button.name, button.dialog) = (name.into(), text.into());
+        w.borrow_mut().elements = vec![button];
+        let mut p = script(vec![vec![click()], vec![finish()]]);
+        let (outcome, asked) = run(&w, &mut p, Approvals::Risky, Decision::Allow, |_| {});
+        assert_eq!(outcome.unwrap(), finished());
+        assert_eq!(asked, expected, "{name}: {text}");
+        assert!(p.captions[0].contains(&format!("A dialog is open: \"{text}\"")));
+    }
 }

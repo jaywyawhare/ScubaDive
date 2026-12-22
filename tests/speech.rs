@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Answers one request with `audio` and returns it.
+/// Starts a pretend speech service.
+/// @param audio `Vec<u8>` - its one reply
+/// @return `(SpeechService, JoinHandle<String>)` - the engine and the request
 fn serve(audio: Vec<u8>) -> (SpeechService, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -22,7 +24,9 @@ fn serve(audio: Vec<u8>) -> (SpeechService, JoinHandle<String>) {
     (service.unwrap(), handle)
 }
 
-/// Returns silence with the placeholder lengths of a streaming service.
+/// Builds silence with placeholder lengths.
+/// @param seconds `usize` - its length
+/// @return `Vec<u8>` - the WAV file
 fn silence(seconds: usize) -> Vec<u8> {
     const RATE: u32 = 24_000;
     let mut wav = b"RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
@@ -75,9 +79,8 @@ fn playback_can_be_cut_off() {
     assert!(start.elapsed() < Duration::from_secs(3));
 }
 
-/// Needs SCUBADIVE_TEST_SPEECH: raw 16 kHz mono 16-bit "open the calendar".
 #[test]
-#[ignore = "needs whisper.cpp and a recording"]
+#[ignore = "needs whisper.cpp and SCUBADIVE_TEST_SPEECH: raw 16 kHz mono 16-bit \"open the calendar\""]
 fn recognizes_speech_locally() {
     use scubadive::listen::Transcriber;
     let model = std::env::var("SCUBADIVE_WHISPER_MODEL").unwrap().into();

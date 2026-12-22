@@ -4,13 +4,15 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
-/// Plays fixed steps, one per turn, without a model.
 pub struct Scripted {
     pieces: VecDeque<Piece>,
     failed: Option<String>,
 }
 
 impl Scripted {
+    /// Prepares steps that need no model.
+    /// @param steps `Vec<(&str, Value)>` - tool names and arguments
+    /// @return `Self` - the provider
     pub fn new(steps: Vec<(&str, Value)>) -> Self {
         let pieces = steps
             .into_iter()
@@ -22,6 +24,10 @@ impl Scripted {
     }
 }
 
+/// Builds a reply with one call.
+/// @param name `&str` - tool name
+/// @param input `Value` - tool arguments
+/// @return `[Piece; 2]` - its pieces
 fn turn(name: &str, input: Value) -> [Piece; 2] {
     let call = Call {
         id: "1".into(),

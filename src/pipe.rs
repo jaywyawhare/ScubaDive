@@ -15,7 +15,6 @@ use std::{
 
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// What a running task tells the bar, one JSON value per line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Told {
     Status(String),
@@ -31,7 +30,6 @@ pub enum Told {
     },
 }
 
-/// What the bar answers, one JSON value per line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Said {
     Allow,
@@ -40,11 +38,15 @@ pub enum Said {
     Text(String),
 }
 
+/// Sends the bar one message.
+/// @param told `&Told` - the message
 pub fn tell(told: &Told) {
     println!("{}", serde_json::to_string(told).unwrap_or_default());
 }
 
 /// Says what is about to happen; a named control needs no position.
+/// @param request `&Request` - the action
+/// @return `String` - the sentence
 fn headline(request: &Request) -> String {
     let click = match &request.action {
         Action::Click { button, count, .. } => match (button, count) {
@@ -64,7 +66,6 @@ fn headline(request: &Request) -> String {
     first.chain(letters).collect()
 }
 
-/// The user, reached through the bar.
 pub struct Pipe {
     said: Receiver<Said>,
     remarks: Vec<String>,
@@ -72,6 +73,8 @@ pub struct Pipe {
 
 impl Pipe {
     /// Reads answers, and stops the task once the bar is gone.
+    /// @param stop `Stop` - set once the bar is gone or says so
+    /// @return `Self` - the connection
     pub fn open(stop: Stop) -> Self {
         let (tx, said) = mpsc::channel();
         thread::spawn(move || {
@@ -134,7 +137,6 @@ impl Person for Pipe {
     }
 }
 
-/// Sends the status to the bar and leaves frames to the overlay.
 pub struct PipeStage<S>(pub Option<S>);
 
 impl<S: Stage> Stage for PipeStage<S> {

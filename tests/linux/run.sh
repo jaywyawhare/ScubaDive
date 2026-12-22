@@ -32,8 +32,16 @@ python3 "$here/model.py" >>"$log" 2>&1 &
 pids="$pids $!"
 python3 "$here/app.py" >>"$log" 2>&1 &
 pids="$pids $!"
-sleep 3
 
+tries=0
+until "$bin" elements --delay 1 | grep -q 'Press me'; do
+    tries=$((tries + 1))
+    if [ "$tries" = 30 ]; then
+        echo "the test window never got the focus"
+        cat "$log"
+        exit 1
+    fi
+done
 "$bin" doctor || true
 "$bin" run "Follow the plan" --provider custom --base-url http://127.0.0.1:8765 --model plan \
     --text-actions --approve auto --delay 0 --video 5 && status=0 || status=$?

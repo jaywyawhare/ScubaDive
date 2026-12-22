@@ -23,30 +23,41 @@ use std::{
 const HIDDEN_FROM_CAPTURE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 pub trait Stage {
+    /// Shows a status.
+    /// @param text `&str` - the status, empty to hide it
     fn status(&mut self, text: &str);
-    /// Frames an area in OS coordinates, or removes the frame.
+    /// Frames an area.
+    /// @param area `Option<Area>` - OS coordinates, or none to remove the frame
     fn mark(&mut self, area: Option<Area>);
-    /// Draws in OS coordinates, or removes the drawing.
+    /// Draws a shape.
+    /// @param drawing `Option<Drawing>` - the shape, or none to remove it
     fn draw(&mut self, drawing: Option<Drawing>);
     /// Gets out of the way of a screenshot.
     fn clear_for_capture(&mut self);
+    /// Comes back after a screenshot.
     fn restore(&mut self);
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Drawing {
     pub shape: Shape,
-    pub from: [f64; 2],
-    pub to: [f64; 2],
+    pub from: Point,
+    pub to: Point,
     pub label: String,
 }
 
 impl Drawing {
+    /// Builds a drawing with a safe label.
+    /// @param shape `Shape` - what to draw
+    /// @param from `Point` - first corner
+    /// @param to `Point` - second corner
+    /// @param label `&str` - text next to it
+    /// @return `Self` - the drawing
     pub fn new(shape: Shape, from: Point, to: Point, label: &str) -> Self {
         Self {
             shape,
-            from: [from.x, from.y],
-            to: [to.x, to.y],
+            from,
+            to,
             label: clean(label, 60),
         }
     }
@@ -61,6 +72,10 @@ pub struct Voice {
 }
 
 impl Voice {
+    /// Builds a message.
+    /// @param emoji `&str` - its icon
+    /// @param text `&str` - the message
+    /// @return `Self` - the message
     pub fn new(emoji: &str, text: &str) -> Self {
         Self {
             emoji: emoji.into(),
@@ -70,6 +85,10 @@ impl Voice {
         }
     }
 
+    /// Builds the state while recording.
+    /// @param level `f32` - loudness
+    /// @param hands_free `bool` - Escape cancels it
+    /// @return `Self` - the state
     pub fn listening(level: f32, hands_free: bool) -> Self {
         Self {
             escapable: hands_free,
@@ -78,6 +97,8 @@ impl Voice {
         }
     }
 
+    /// Builds the state while transcribing.
+    /// @return `Self` - the state
     pub fn transcribing() -> Self {
         Self::new("💬", "")
     }
@@ -85,12 +106,10 @@ impl Voice {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct State {
-    #[serde(default)]
     voice: Option<Voice>,
     number: u64,
     status: String,
-    mark: Option<[f64; 4]>,
-    #[serde(default)]
+    mark: Option<Area>,
     drawing: Option<Drawing>,
     away: bool,
 }
@@ -104,6 +123,9 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// Starts the overlay in its own process.
+    /// @param monitor `Area` - where to draw
+    /// @return `Result<Self>` - the overlay
     pub fn start(monitor: Area) -> Result<Self> {
         ensure!(
             !crate::desktop::is_wayland(),
@@ -111,7 +133,7 @@ impl Overlay {
         );
         let mut child = Command::new(std::env::current_exe()?)
             .arg("overlay")
-            .arg(serde_json::to_string(&numbers(monitor))?)
+            .arg(serde_json::to_string(&monitor)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -141,11 +163,14 @@ impl Overlay {
         Ok(overlay)
     }
 
+    /// Shows the state of voice input.
+    /// @param voice `Option<Voice>` - the state, or none to hide it
     pub fn voice(&mut self, voice: Option<Voice>) {
         self.state.voice = voice;
         self.send();
     }
 
+    /// Sends the state.
     fn send(&mut self) {
         self.state.number += 1;
         let line = serde_json::to_string(&self.state).unwrap_or_default();
@@ -153,6 +178,8 @@ impl Overlay {
     }
 
     /// Waits until the newest state is on screen.
+    /// @param limit `Duration` - longest wait
+    /// @return `bool` - true if it is
     fn wait(&mut self, limit: Duration) -> bool {
         let end = Instant::now() + limit;
         while !self.failed {
@@ -186,8 +213,8 @@ impl Stage for Overlay {
     }
 
     fn mark(&mut self, area: Option<Area>) {
-        if self.state.mark != area.map(numbers) {
-            self.state.mark = area.map(numbers);
+        if self.state.mark != area {
+            self.state.mark = area;
             self.send_and_wait();
         }
     }
@@ -241,10 +268,6 @@ impl Drop for Overlay {
     }
 }
 
-fn numbers(a: Area) -> [f64; 4] {
-    [a.x, a.y, a.width, a.height]
-}
-
 const LINE: f32 = 3.0;
 const WAVE: usize = 26;
 const WAVE_STEP: f32 = 5.0;
@@ -256,7 +279,7 @@ const GAP: f32 = 11.0;
 const EMOJI: f32 = 21.0;
 const MAX_TEXT: f32 = 380.0;
 pub const TOP: f32 = 40.0;
-const TRANSPARENT: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+pub(crate) const TRANSPARENT: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 const CANVAS: egui::Vec2 = egui::vec2(580.0, 92.0);
 const UI_FONTS: [&str; 2] = [
     "/System/Library/Fonts/SFNS.ttf",
@@ -264,16 +287,67 @@ const UI_FONTS: [&str; 2] = [
 ];
 pub const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
 pub const PANEL: Color32 = Color32::from_rgb(17, 17, 19);
+pub const SHADOW: egui::Shadow = egui::Shadow {
+    offset: [0, 4],
+    blur: 18,
+    spread: 0,
+    color: Color32::from_black_alpha(110),
+};
 pub const OUT_OF_SIGHT: egui::Pos2 = egui::pos2(-20_000.0, -20_000.0);
 
 /// Runs the overlay process until its parent ends.
+/// @param monitor `&str` - its area as JSON
+/// @return `Result<()>` - an error if the window did not open
 pub fn run_window(monitor: &str) -> Result<()> {
-    let monitor: [f64; 4] = serde_json::from_str(monitor)?;
+    let monitor: Area = serde_json::from_str(monitor)?;
     let state = Arc::new(Mutex::new(State::default()));
+    show(window(CANVAS), move |ctx| {
+        let (theirs, ctx) = (state.clone(), ctx.clone());
+        thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                if let Ok(new) = serde_json::from_str(&line) {
+                    *theirs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = new;
+                    ctx.request_repaint();
+                }
+            }
+            std::process::exit(0);
+        });
+        Window {
+            monitor,
+            state,
+            pill: Pill::default(),
+            wave: Wave::default(),
+            drawn: 0,
+            reported: 0,
+            protected: false,
+        }
+    })
+}
+
+/// Returns the color behind a window's content.
+/// @return `[f32; 4]` - clear, or the panel color where windows cannot be clear
+pub(crate) fn backdrop() -> [f32; 4] {
+    if TRANSPARENT {
+        [0.0; 4]
+    } else {
+        PANEL.to_normalized_gamma_f32()
+    }
+}
+
+/// Opens a window without a Dock icon until it closes.
+/// @param viewport `ViewportBuilder` - its size and place
+/// @param start `impl FnOnce(&egui::Context) -> A + 'static` - builds what it shows
+/// @return `Result<()>` - an error if it did not open
+pub(crate) fn show<A: eframe::App + 'static>(
+    viewport: ViewportBuilder,
+    start: impl FnOnce(&egui::Context) -> A + 'static,
+) -> Result<()> {
     let options = eframe::NativeOptions {
-        viewport: window(CANVAS)
-            .with_transparent(TRANSPARENT)
-            .with_title("ScubaDive"),
+        viewport: viewport
+            .with_title("ScubaDive")
+            .with_transparent(TRANSPARENT),
         renderer: eframe::Renderer::Glow,
         event_loop_builder: Some(Box::new(|_builder| {
             #[cfg(target_os = "macos")]
@@ -286,37 +360,20 @@ pub fn run_window(monitor: &str) -> Result<()> {
         })),
         ..Default::default()
     };
-    let theirs = state.clone();
     let started = eframe::run_native(
         "ScubaDive",
         options,
-        Box::new(move |creation| {
-            let ctx = creation.egui_ctx.clone();
-            use_system_font(&ctx);
-            thread::spawn(move || {
-                for line in std::io::stdin().lines().map_while(Result::ok) {
-                    if let Ok(new) = serde_json::from_str(&line) {
-                        *theirs.lock().unwrap_or_else(|e| e.into_inner()) = new;
-                        ctx.request_repaint();
-                    }
-                }
-                std::process::exit(0);
-            });
-            Ok(Box::new(Window {
-                monitor,
-                state,
-                pill: Pill::default(),
-                wave: Wave::default(),
-                drawn: 0,
-                reported: 0,
-                protected: false,
-            }))
+        Box::new(|creation| {
+            use_system_font(&creation.egui_ctx);
+            Ok(Box::new(start(&creation.egui_ctx)))
         }),
     );
     started.map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Configures a window that takes no focus or clicks.
+/// @param size `egui::Vec2` - size in points
+/// @return `ViewportBuilder` - the window
 pub fn window(size: egui::Vec2) -> ViewportBuilder {
     let window = ViewportBuilder::default()
         .with_decorations(false)
@@ -337,7 +394,7 @@ pub fn window(size: egui::Vec2) -> ViewportBuilder {
 }
 
 struct Window {
-    monitor: [f64; 4],
+    monitor: Area,
     state: Arc<Mutex<State>>,
     pill: Pill,
     wave: Wave,
@@ -348,11 +405,7 @@ struct Window {
 
 impl eframe::App for Window {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        if TRANSPARENT {
-            [0.0; 4]
-        } else {
-            PANEL.to_normalized_gamma_f32()
-        }
+        backdrop()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
@@ -365,15 +418,20 @@ impl eframe::App for Window {
             ctx.send_viewport_cmd(ViewportCommand::ContentProtected(true));
             self.protected = true;
         }
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let scale = if cfg!(target_os = "macos") {
             1.0
         } else {
             ctx.native_pixels_per_point().unwrap_or(1.0)
         };
-        let points = |[x, y, w, h]: [f64; 4]| {
-            let min = egui::pos2(x as f32 / scale, y as f32 / scale);
-            egui::Rect::from_min_size(min, egui::vec2(w as f32 / scale, h as f32 / scale))
+        let point = |p: Point| egui::pos2(p.x as f32 / scale, p.y as f32 / scale);
+        let points = |a: Area| {
+            let size = egui::vec2(a.width as f32 / scale, a.height as f32 / scale);
+            egui::Rect::from_min_size(point(Point { x: a.x, y: a.y }), size)
         };
         let monitor = points(self.monitor);
         let wanted = match &state.voice {
@@ -415,10 +473,8 @@ impl eframe::App for Window {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
-        let drawing = state.drawing.filter(|_| !state.away).map(|d| {
-            let at = |[x, y]: [f64; 2]| points([x, y, 0.0, 0.0]).min;
-            (at(d.from), at(d.to), d)
-        });
+        let drawing = state.drawing.filter(|_| !state.away);
+        let drawing = drawing.map(|d| (point(d.from), point(d.to), d));
         let framed = match &drawing {
             Some((from, to, _)) if !TRANSPARENT => Some(egui::Rect::from_two_pos(*from, *to)),
             _ => state.mark.filter(|_| !state.away).map(points),
@@ -443,7 +499,8 @@ impl eframe::App for Window {
 }
 
 /// Puts the system's interface font first, if it can be read.
-pub fn use_system_font(ctx: &egui::Context) {
+/// @param ctx `&egui::Context` - the egui context
+fn use_system_font(ctx: &egui::Context) {
     let Some(font) = UI_FONTS.iter().find_map(|path| std::fs::read(path).ok()) else {
         return;
     };
@@ -467,6 +524,8 @@ impl Wave {
     pub const SIZE: egui::Vec2 = egui::vec2(WAVE as f32 * WAVE_STEP, PILL_HEIGHT - 18.0);
 
     /// Keeps the loudest level of each interval, or clears all if not listening.
+    /// @param level `Option<f32>` - loudness, or none if not listening
+    /// @param now `f64` - seconds since the start
     pub fn update(&mut self, level: Option<f32>, now: f64) {
         let Some(level) = level else {
             self.levels.clear();
@@ -482,6 +541,9 @@ impl Wave {
         }
     }
 
+    /// Draws the levels as bars.
+    /// @param painter `&egui::Painter` - what to draw with
+    /// @param area `egui::Rect` - where to draw
     pub fn draw(&self, painter: &egui::Painter, area: egui::Rect) {
         let empty = WAVE - self.levels.len();
         for i in 0..WAVE {
@@ -531,6 +593,9 @@ impl From<&Voice> for Pill {
 }
 
 impl Pill {
+    /// Lays out the text.
+    /// @param ui `&egui::Ui` - where to draw
+    /// @return `Arc<egui::Galley>` - the laid out text
     fn galley(&self, ui: &egui::Ui) -> Arc<egui::Galley> {
         let font = egui::FontId::proportional(14.5);
         let mut job =
@@ -539,12 +604,18 @@ impl Pill {
         ui.painter().layout_job(job)
     }
 
+    /// Lays out the `esc` hint.
+    /// @param ui `&egui::Ui` - where to draw
+    /// @return `Arc<egui::Galley>` - the laid out text
     fn chip(ui: &egui::Ui) -> Arc<egui::Galley> {
         let font = egui::FontId::proportional(11.0);
         ui.painter()
             .layout_no_wrap("esc".into(), font, Color32::from_gray(165))
     }
 
+    /// Measures the part after the icon.
+    /// @param ui `&egui::Ui` - where to draw
+    /// @return `f32` - width in points
     fn content_width(&self, ui: &egui::Ui) -> f32 {
         match self.content {
             Content::Text => self.galley(ui).size().x,
@@ -553,6 +624,9 @@ impl Pill {
         }
     }
 
+    /// Measures the whole bar.
+    /// @param ui `&egui::Ui` - where to draw
+    /// @return `f32` - width in points
     fn width(&self, ui: &egui::Ui) -> f32 {
         let chip = if self.escapable {
             GAP + Self::chip(ui).size().x + 12.0
@@ -562,6 +636,11 @@ impl Pill {
         2.0 * PADDING + EMOJI + GAP + self.content_width(ui) + chip
     }
 
+    /// Draws the bar.
+    /// @param ui `&egui::Ui` - where to draw
+    /// @param canvas `egui::Vec2` - size of the window
+    /// @param opacity `f32` - 0 to 1
+    /// @param wave `&Wave` - levels to show
     fn draw(&self, ui: &egui::Ui, canvas: egui::Vec2, opacity: f32, wave: &Wave) {
         let ctx = ui.ctx();
         let mut painter = ui
@@ -577,13 +656,7 @@ impl Pill {
         let pill = egui::Rect::from_center_size((canvas / 2.0).to_pos2(), size);
         let round = PILL_HEIGHT / 2.0;
         if TRANSPARENT {
-            let shadow = egui::Shadow {
-                offset: [0, 4],
-                blur: 18,
-                spread: 0,
-                color: Color32::from_black_alpha(110),
-            };
-            painter.add(shadow.as_shape(pill, round));
+            painter.add(SHADOW.as_shape(pill, round));
             painter.rect_filled(pill, round, PANEL);
             let edge = egui::Stroke::new(1.0, Color32::from_white_alpha(28));
             painter.rect_stroke(pill, round, edge, egui::StrokeKind::Inside);
@@ -631,6 +704,10 @@ impl Pill {
 }
 
 /// Draws a shape and its label in a window just large enough.
+/// @param ctx `&egui::Context` - the egui context
+/// @param from `egui::Pos2` - first corner
+/// @param to `egui::Pos2` - second corner
+/// @param drawing `&Drawing` - the shape
 fn show_drawing(ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2, drawing: &Drawing) {
     const MARGIN: egui::Vec2 = egui::vec2(240.0, 60.0);
     let canvas = egui::Rect::from_two_pos(from, to).expand2(MARGIN);
@@ -681,6 +758,8 @@ fn show_drawing(ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2, drawing: 
 }
 
 /// Returns four thin bars around the target.
+/// @param target `egui::Rect` - area to frame
+/// @return `[egui::Rect; 4]` - the bars
 fn sides(target: egui::Rect) -> [egui::Rect; 4] {
     let o = target.expand(LINE + 3.0);
     let bar = |x, y, w, h| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));

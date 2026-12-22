@@ -14,14 +14,17 @@ const MAX_CHARS: usize = 600;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Speak {
     Off,
-    /// Approvals, questions and the final summary.
+    #[value(help = "Approvals, questions and the final summary")]
     Important,
-    /// Also each action that runs without approval.
+    #[value(help = "Also each action that runs without approval")]
     All,
 }
 
 pub trait Engine: Send {
-    /// Returns when done, or soon after `cut` is triggered.
+    /// Speaks until it is done or cut off.
+    /// @param text `&str` - what to speak
+    /// @param cut `&Stop` - cuts it off
+    /// @return `Result<()>` - an error if it cannot speak
     fn speak(&mut self, text: &str, cut: &Stop) -> Result<()>;
 }
 
@@ -40,8 +43,12 @@ struct Shared {
 }
 
 impl Shared {
+    /// Locks the state.
+    /// @return `MutexGuard<'_, State>` - the state
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -51,6 +58,9 @@ pub struct Speaker {
 }
 
 impl Speaker {
+    /// Starts a thread that speaks.
+    /// @param engine `Box<dyn Engine>` - the voice
+    /// @return `Self` - the speaker
     pub fn new(mut engine: Box<dyn Engine>) -> Self {
         let shared = Arc::new(Shared::default());
         let theirs = shared.clone();
@@ -58,7 +68,7 @@ impl Speaker {
             loop {
                 let waiting = |s: &mut State| s.next.is_none() && !s.closed;
                 let state = theirs.changed.wait_while(theirs.lock(), waiting);
-                let mut state = state.unwrap_or_else(|e| e.into_inner());
+                let mut state = state.unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some(text) = state.next.take() else {
                     return;
                 };
@@ -82,6 +92,7 @@ impl Speaker {
     }
 
     /// Speaks after the current line, replacing any waiting line.
+    /// @param text `&str` - what to speak
     pub fn narrate(&self, text: &str) {
         let text = speakable(text);
         if !text.is_empty() {
@@ -91,11 +102,13 @@ impl Speaker {
     }
 
     /// Cuts off the current line and speaks.
+    /// @param text `&str` - what to speak
     pub fn announce(&self, text: &str) {
         self.hush();
         self.narrate(text);
     }
 
+    /// Goes silent.
     pub fn hush(&self) {
         let mut state = self.shared.lock();
         state.next = None;
@@ -103,6 +116,7 @@ impl Speaker {
     }
 
     /// Waits until everything is spoken, or silences it on a stop.
+    /// @param stop `&Stop` - silences it
     pub fn finish(&self, stop: &Stop) {
         let end = Instant::now() + Duration::from_secs(90);
         let mut state = self.shared.lock();
@@ -115,7 +129,7 @@ impl Speaker {
                 .shared
                 .changed
                 .wait_timeout(state, Duration::from_millis(50));
-            state = wait.unwrap_or_else(|e| e.into_inner()).0;
+            state = wait.unwrap_or_else(std::sync::PoisonError::into_inner).0;
         }
     }
 }
@@ -132,6 +146,8 @@ impl Drop for Speaker {
 }
 
 /// Removes brackets, which macOS voices read as commands.
+/// @param text `&str` - the text
+/// @return `String` - the text to speak
 pub fn speakable(text: &str) -> String {
     let text = clean(text, MAX_CHARS).replace(['[', ']'], " ");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -142,6 +158,9 @@ pub struct SystemVoice {
 }
 
 impl SystemVoice {
+    /// Picks a voice of the system.
+    /// @param voice `Option<String>` - its name, or none for the default
+    /// @return `Result<Self>` - the engine
     pub fn new(voice: Option<String>) -> Result<Self> {
         #[cfg(target_os = "macos")]
         if let Some(voice) = &voice {
@@ -152,6 +171,8 @@ impl SystemVoice {
 }
 
 /// Rejects unknown names, for which `say` would use the default voice.
+/// @param voice `&str` - its name
+/// @return `Result<()>` - an error if it is unknown
 #[cfg(target_os = "macos")]
 fn check_voice(voice: &str) -> Result<()> {
     let output = Command::new("/usr/bin/say").args(["-v", "?"]).output()?;
@@ -177,6 +198,10 @@ impl Engine for SystemVoice {
     }
 }
 
+/// Returns the programs that can speak here.
+/// @param voice `Option<&str>` - its name
+/// @param _ `&str` - not used here
+/// @return `Vec<Command>` - the commands, best first
 #[cfg(target_os = "macos")]
 fn system_commands(voice: Option<&str>, _: &str) -> Vec<Command> {
     let mut say = Command::new("/usr/bin/say");
@@ -185,6 +210,10 @@ fn system_commands(voice: Option<&str>, _: &str) -> Vec<Command> {
     vec![say]
 }
 
+/// Returns the programs that can speak here.
+/// @param voice `Option<&str>` - its name
+/// @param text `&str` - what to speak
+/// @return `Vec<Command>` - the commands, best first
 #[cfg(target_os = "windows")]
 fn system_commands(voice: Option<&str>, text: &str) -> Vec<Command> {
     const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; $isNotXml = 16; \
@@ -200,6 +229,10 @@ fn system_commands(voice: Option<&str>, text: &str) -> Vec<Command> {
     vec![sapi]
 }
 
+/// Returns the programs that can speak here.
+/// @param voice `Option<&str>` - its name
+/// @param _ `&str` - not used here
+/// @return `Vec<Command>` - the commands, best first
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn system_commands(voice: Option<&str>, _: &str) -> Vec<Command> {
     ["espeak-ng", "espeak"]
@@ -211,6 +244,9 @@ fn system_commands(voice: Option<&str>, _: &str) -> Vec<Command> {
         .into()
 }
 
+/// Prepares a PowerShell command.
+/// @param script `&str` - what it runs
+/// @return `Command` - the command
 #[cfg(target_os = "windows")]
 pub(crate) fn powershell(script: &str) -> Command {
     let mut command = Command::new("powershell.exe");
@@ -226,6 +262,12 @@ pub struct SpeechService {
 }
 
 impl SpeechService {
+    /// Prepares an OpenAI-compatible speech service.
+    /// @param base_url `&str` - its address
+    /// @param key `Option<String>` - its key
+    /// @param model `&str` - name of the model
+    /// @param voice `&str` - name of the voice
+    /// @return `Result<Self>` - the engine
     pub fn new(base_url: &str, key: Option<String>, model: &str, voice: &str) -> Result<Self> {
         Ok(Self {
             url: http::endpoint(base_url, "audio/speech")?,
@@ -235,10 +277,14 @@ impl SpeechService {
         })
     }
 
+    /// Gets the sound of a text.
+    /// @param text `&str` - what to speak
+    /// @param cut `&Stop` - cuts it off
+    /// @return `Result<Vec<u8>>` - the WAV file
     fn fetch(&self, text: &str, cut: &Stop) -> Result<Vec<u8>> {
         let body = json!({"model": self.model, "voice": self.voice,
                           "input": text, "response_format": "wav"});
-        let headers = self.key.as_deref().map(http::bearer).into_iter().collect();
+        let headers = http::authorization(self.key.as_deref());
         let mut audio = http::post_bytes(&self.url, &headers, &body, cut)?;
         fix_wav(&mut audio)?;
         Ok(audio)
@@ -253,6 +299,9 @@ impl Engine for SpeechService {
     }
 }
 
+/// Returns the programs that can play here.
+/// @param path `&std::path::Path` - the sound file
+/// @return `Vec<Command>` - the commands, best first
 #[cfg(target_os = "macos")]
 fn players(path: &std::path::Path) -> Vec<Command> {
     let mut player = Command::new("/usr/bin/afplay");
@@ -260,6 +309,9 @@ fn players(path: &std::path::Path) -> Vec<Command> {
     vec![player]
 }
 
+/// Returns the programs that can play here.
+/// @param path `&std::path::Path` - the sound file
+/// @return `Vec<Command>` - the commands, best first
 #[cfg(target_os = "windows")]
 fn players(path: &std::path::Path) -> Vec<Command> {
     let mut player = powershell(
@@ -270,6 +322,9 @@ fn players(path: &std::path::Path) -> Vec<Command> {
     vec![player]
 }
 
+/// Returns the programs that can play here.
+/// @param path `&std::path::Path` - the sound file
+/// @return `Vec<Command>` - the commands, best first
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn players(path: &std::path::Path) -> Vec<Command> {
     ["pw-play", "paplay", "aplay"]
@@ -282,6 +337,8 @@ fn players(path: &std::path::Path) -> Vec<Command> {
 }
 
 /// Writes a private file that is deleted when the returned path is dropped.
+/// @param audio `&[u8]` - its content
+/// @return `Result<tempfile::TempPath>` - the path
 pub(crate) fn wav_file(audio: &[u8]) -> Result<tempfile::TempPath> {
     let mut file = tempfile::Builder::new().suffix(".wav").tempfile()?;
     file.write_all(audio)?;
@@ -289,6 +346,8 @@ pub(crate) fn wav_file(audio: &[u8]) -> Result<tempfile::TempPath> {
 }
 
 /// Corrects the placeholder lengths that streaming services send.
+/// @param audio `&mut [u8]` - the WAV file, corrected
+/// @return `Result<()>` - an error if it is not WAV
 fn fix_wav(audio: &mut [u8]) -> Result<()> {
     ensure!(
         audio.len() >= 12 && &audio[..4] == b"RIFF" && &audio[8..12] == b"WAVE",
@@ -312,6 +371,10 @@ fn fix_wav(audio: &mut [u8]) -> Result<()> {
 }
 
 /// Runs the first program that is installed.
+/// @param commands `Vec<Command>` - the programs, best first
+/// @param stdin `&str` - its input
+/// @param cut `&Stop` - cuts it off
+/// @return `Result<()>` - an error if none works
 fn run_first(commands: Vec<Command>, stdin: &str, cut: &Stop) -> Result<()> {
     let mut names = Vec::new();
     for mut command in commands {
@@ -330,6 +393,11 @@ fn run_first(commands: Vec<Command>, stdin: &str, cut: &Stop) -> Result<()> {
     bail!("install one of: {}", names.join(", "))
 }
 
+/// Feeds a program and waits for it.
+/// @param child `Child` - the program
+/// @param stdin `&str` - its input
+/// @param cut `&Stop` - cuts it off
+/// @return `Result<()>` - an error if it failed
 fn run(mut child: Child, stdin: &str, cut: &Stop) -> Result<()> {
     if let Some(mut pipe) = child.stdin.take() {
         let _ = pipe.write_all(stdin.as_bytes());
@@ -371,6 +439,8 @@ mod tests {
         }
     }
 
+    /// Builds a speaker with a pretend voice.
+    /// @return `(Speaker, Receiver<String>, Sender<()>)` - the speaker, what it speaks, and how to go on
     fn fake() -> (Speaker, Receiver<String>, Sender<()>) {
         let (started, lines) = channel();
         let (next, go_on) = channel();
@@ -424,6 +494,9 @@ mod tests {
         assert_eq!(speakable(" \n"), "");
     }
 
+    /// Builds a sound file.
+    /// @param size `u32` - length to state in it
+    /// @return `Vec<u8>` - the WAV file
     fn wav(size: u32) -> Vec<u8> {
         let mut w = b"RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0".to_vec();
         w.extend([0; 16]);

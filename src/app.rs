@@ -4,7 +4,9 @@ use crate::{
     listen::Transcriber,
     notes,
     onboarding::{self, Onboarding, WATER},
-    overlay::{ACCENT, OUT_OF_SIGHT, PANEL, TOP, Voice, Wave, use_system_font, window},
+    overlay::{
+        ACCENT, OUT_OF_SIGHT, PANEL, SHADOW, TOP, TRANSPARENT, Voice, Wave, backdrop, show, window,
+    },
     pipe::{Said, Told},
     provider::Service,
     stop::Stop,
@@ -23,10 +25,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const ICON: &[u8] = include_bytes!("../assets/app.png");
+pub(crate) const ICON: &[u8] = include_bytes!("../assets/app.png");
 const GREY: Color32 = Color32::from_gray(160);
 const ROOM: egui::Vec2 = vec2(640.0, 480.0);
-const SHADOW: f32 = if cfg!(target_os = "linux") { 0.0 } else { 26.0 };
+const MARGIN: f32 = if TRANSPARENT { 26.0 } else { 0.0 };
 const RESULT: Duration = Duration::from_secs(9);
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -39,6 +41,8 @@ pub enum Approval {
 impl Approval {
     pub const ALL: [Self; 3] = [Self::Each, Self::Risky, Self::Away];
 
+    /// Names the choice.
+    /// @return `&'static str` - text for a button
     pub fn label(self) -> &'static str {
         match self {
             Self::Each => "Ask every time",
@@ -47,6 +51,8 @@ impl Approval {
         }
     }
 
+    /// Explains the choice.
+    /// @return `&'static str` - a few words
     pub fn explain(self) -> &'static str {
         match self {
             Self::Each => "safest",
@@ -55,6 +61,8 @@ impl Approval {
         }
     }
 
+    /// Returns the options for `scubadive run`.
+    /// @return `&'static [&'static str]` - the options
     fn args(self) -> &'static [&'static str] {
         match self {
             Self::Each => &["--approve", "each"],
@@ -63,6 +71,8 @@ impl Approval {
         }
     }
 
+    /// Returns the choice that follows.
+    /// @return `Self` - the next choice
     fn next(self) -> Self {
         match self {
             Self::Each => Self::Risky,
@@ -78,17 +88,25 @@ pub struct Settings {
     pub model: String,
     pub approval: Approval,
     pub speech_model: String,
+    #[serde(default)]
+    pub background: bool,
 }
 
 impl Settings {
+    /// Returns the file with the settings.
+    /// @return `Result<PathBuf>` - its path
     fn file() -> Result<PathBuf> {
         Ok(notes::folder()?.join("app.json"))
     }
 
+    /// Reads the saved settings.
+    /// @return `Option<Self>` - the settings, if there are any
     fn load() -> Option<Self> {
         serde_json::from_slice(&fs::read(Self::file().ok()?).ok()?).ok()
     }
 
+    /// Writes the settings.
+    /// @return `Result<()>` - an error if they were not saved
     pub fn save(&self) -> Result<()> {
         fs::create_dir_all(notes::folder()?)?;
         Ok(fs::write(Self::file()?, serde_json::to_vec_pretty(self)?)?)
@@ -115,12 +133,17 @@ struct Events {
 }
 
 impl Events {
+    /// Queues an event and wakes the window.
+    /// @param event `Event` - the event
     fn send(&self, event: Event) {
         let _ = self.to.send(event);
         self.ctx.request_repaint();
     }
 
-    /// Turns each line into an event until the output closes.
+    /// Turns each line of an output into an event.
+    /// @param output `impl Read + Send + 'static` - where lines come from
+    /// @param read `impl Fn(&str) -> Option<Event> + Send + 'static` - turns a line into an event
+    /// @param last `Option<Event>` - event once it closes
     fn follow(
         &self,
         output: impl Read + Send + 'static,
@@ -137,14 +160,24 @@ impl Events {
     }
 }
 
-/// A task in its own process; it stops when its input closes.
 struct Task {
     child: Child,
     input: ChildStdin,
 }
 
 impl Task {
-    fn start(task: &str, settings: &Settings, events: &Events) -> Result<Self> {
+    /// Starts a task in its own process.
+    /// @param task `&str` - what to do
+    /// @param settings `&Settings` - provider, model and approval
+    /// @param app `Option<String>` - the only app to work in, in the background
+    /// @param events `&Events` - where messages go
+    /// @return `Result<Self>` - the running task
+    fn start(
+        task: &str,
+        settings: &Settings,
+        app: Option<String>,
+        events: &Events,
+    ) -> Result<Self> {
         let provider = settings.provider.to_possible_value();
         let provider = provider.context("unknown provider")?;
         let mut command = Command::new(std::env::current_exe()?);
@@ -154,6 +187,9 @@ impl Task {
             .args(settings.approval.args());
         if !settings.model.trim().is_empty() {
             command.args(["--model", settings.model.trim()]);
+        }
+        if let Some(app) = app {
+            command.args(["--app", &app]);
         }
         let mut child = command
             .args(["--", task])
@@ -173,11 +209,14 @@ impl Task {
         Ok(Self { child, input })
     }
 
+    /// Sends the task one message.
+    /// @param said `&Said` - the message
     fn say(&mut self, said: &Said) {
         let line = serde_json::to_string(said).unwrap_or_default();
         let _ = writeln!(self.input, "{line}");
     }
 
+    /// Closes the input, which stops the process.
     fn end(self) {
         let Self { mut child, input } = self;
         drop(input);
@@ -185,7 +224,6 @@ impl Task {
     }
 }
 
-/// What the bar shows.
 #[derive(Clone)]
 enum Mode {
     Hidden,
@@ -216,6 +254,8 @@ struct Bar {
     focused: bool,
     task: Option<Task>,
     failed: Option<String>,
+    last: String,
+    started: Instant,
     before: Option<front::App>,
     listening: Stop,
     size: egui::Vec2,
@@ -226,35 +266,17 @@ struct Bar {
 }
 
 /// Runs setup once, then a bar that stays out of sight until it is needed.
+/// @return `Result<()>` - an error if the window did not open
 pub fn run() -> Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: window(vec2(1.0, 1.0))
-            .with_override_redirect(false)
-            .with_transparent(SHADOW > 0.0)
-            .with_title("ScubaDive"),
-        renderer: eframe::Renderer::Glow,
-        event_loop_builder: Some(Box::new(|_builder| {
-            #[cfg(target_os = "macos")]
-            {
-                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-                _builder
-                    .with_activation_policy(ActivationPolicy::Accessory)
-                    .with_activate_ignoring_other_apps(false);
-            }
-        })),
-        ..Default::default()
-    };
-    let started = eframe::run_native(
-        "ScubaDive",
-        options,
-        Box::new(|creation| Ok(Box::new(Bar::new(&creation.egui_ctx)))),
-    );
-    started.map_err(|e| anyhow::anyhow!("{e}"))
+    let viewport = window(vec2(1.0, 1.0)).with_override_redirect(false);
+    show(viewport, Bar::new)
 }
 
 impl Bar {
+    /// Builds the bar, and opens setup if it is needed.
+    /// @param ctx `&egui::Context` - the egui context
+    /// @return `Self` - the bar
     fn new(ctx: &egui::Context) -> Self {
-        use_system_font(ctx);
         look(ctx);
         let (to, inbox) = mpsc::channel();
         let events = Events {
@@ -267,6 +289,7 @@ impl Bar {
             model: String::new(),
             approval: Approval::Each,
             speech_model: String::new(),
+            background: false,
         });
         let mut bar = Self {
             setup: None,
@@ -280,6 +303,8 @@ impl Bar {
             focused: false,
             task: None,
             failed: None,
+            last: String::new(),
+            started: Instant::now(),
             before: None,
             listening: Stop::default(),
             size: vec2(1.0, 1.0),
@@ -301,6 +326,8 @@ impl Bar {
         bar
     }
 
+    /// Opens setup.
+    /// @param step `usize` - page to start at
     fn set_up(&mut self, step: usize) {
         self.mode = Mode::Hidden;
         self.setup = Some(Onboarding::new(self.settings.clone(), step));
@@ -312,9 +339,12 @@ impl Bar {
         self.listening.trigger();
         self.listening = Stop::default();
         let model = self.settings.speech_model.trim();
-        let transcriber = (!model.is_empty()).then(|| Transcriber::Local {
-            model: model.into(),
-        });
+        let transcriber = match model.is_empty() {
+            true => Transcriber::built_in(),
+            false => Some(Transcriber::Local {
+                model: model.into(),
+            }),
+        };
         let (stop, events) = (self.listening.clone(), self.events.clone());
         thread::spawn(move || {
             let Ok(key) = dictate::DEFAULT_KEY.parse() else {
@@ -355,6 +385,7 @@ impl Bar {
         }
     }
 
+    /// Shows the running task, or hides the bar.
     fn rest(&mut self) {
         self.mode = match self.task {
             Some(_) => Mode::Working,
@@ -363,21 +394,36 @@ impl Bar {
         self.give_back();
     }
 
+    /// Names the app to work in without the pointer, if that is chosen.
+    /// @return `Option<String>` - the app that was in front
+    fn background_app(&self) -> Option<String> {
+        let app = self.before.as_ref().filter(|_| self.settings.background);
+        app.and_then(front::name)
+    }
+
     /// Starts a task, or tells the running one something.
     fn submit(&mut self) {
         let text = clean(std::mem::take(&mut self.input).trim(), usize::MAX);
         if text.is_empty() {
             return;
         }
+        let app = self.background_app();
         self.give_back();
         if let Some(task) = &mut self.task {
             task.say(&Said::Text(text));
             self.mode = Mode::Working;
             return;
         }
+        let again = ["again", "do it again", "repeat"];
+        let text = match text.to_lowercase().trim_end_matches(['.', '!']) {
+            said if again.contains(&said) && !self.last.is_empty() => self.last.clone(),
+            _ => text,
+        };
         self.failed = None;
-        self.status = text.clone();
-        match Task::start(&text, &self.settings, &self.events) {
+        self.status.clone_from(&text);
+        self.last.clone_from(&text);
+        self.started = Instant::now();
+        match Task::start(&text, &self.settings, app, &self.events) {
             Ok(task) => {
                 self.task = Some(task);
                 self.mode = Mode::Working;
@@ -386,6 +432,8 @@ impl Bar {
         }
     }
 
+    /// Answers the running task.
+    /// @param said `&Said` - the answer
     fn decide(&mut self, said: &Said) {
         if let Some(task) = &mut self.task {
             task.say(said);
@@ -393,6 +441,9 @@ impl Bar {
         self.rest();
     }
 
+    /// Shows a result.
+    /// @param success `bool` - false shows it as a problem
+    /// @param text `String` - the result
     fn finish(&mut self, success: bool, text: String) {
         self.mode = Mode::Result {
             success,
@@ -401,6 +452,9 @@ impl Bar {
         };
     }
 
+    /// Updates the bar after an event.
+    /// @param event `Event` - the event
+    /// @param ctx `&egui::Context` - the egui context
     fn handle(&mut self, event: Event, ctx: &egui::Context) {
         match event {
             Event::Told(Told::Status(status)) => {
@@ -447,8 +501,10 @@ impl Bar {
             Event::Voice(voice) => self.voice = voice,
             Event::Heard(text) => {
                 self.input = text;
-                match self.settings.approval {
-                    Approval::Each => self.submit(),
+                match (&self.mode, self.settings.approval) {
+                    (Mode::Approve { .. }, _) => {}
+                    _ if self.task.is_some() => self.submit(),
+                    (_, Approval::Each) => self.submit(),
                     _ => self.ask(),
                 }
             }
@@ -460,12 +516,16 @@ impl Bar {
         ctx.request_repaint();
     }
 
+    /// Tells whether the bar has something to show.
+    /// @return `bool` - true if it does
     fn visible(&self) -> bool {
         let hidden = matches!(self.mode, Mode::Hidden)
             || cfg!(target_os = "linux") && matches!(self.mode, Mode::Working);
         self.setup.is_none() && (self.voice.is_some() || !hidden)
     }
 
+    /// Draws what the bar shows.
+    /// @param ui `&mut egui::Ui` - where to draw
     fn contents(&mut self, ui: &mut egui::Ui) {
         if let Some(voice) = self.voice.clone() {
             self.voice_row(ui, &voice);
@@ -479,6 +539,9 @@ impl Bar {
                     helmet(ui, 26.0);
                     ui.label(RichText::new(shorten(&self.status, 58)).size(14.5));
                     pulse(ui);
+                    let seconds = self.started.elapsed().as_secs();
+                    let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+                    ui.label(RichText::new(time).size(12.5).color(GREY));
                     keycap(ui, "esc");
                 });
             }
@@ -512,7 +575,17 @@ impl Bar {
                     ui.add(egui::Label::new(text).wrap().selectable(false));
                 });
                 let response = shown.response.interact(egui::Sense::click());
-                if response.clicked() {
+                let again = !success && !self.last.is_empty() && {
+                    let button = ui.horizontal(|ui| {
+                        ui.add_space(26.0);
+                        ui.button(RichText::new("Try again").size(13.0))
+                    });
+                    button.inner.clicked()
+                };
+                if again {
+                    self.input = self.last.clone();
+                    self.submit();
+                } else if response.clicked() {
                     self.ask();
                 } else if response.hovered() {
                     self.finish(success, text);
@@ -524,6 +597,8 @@ impl Bar {
         }
     }
 
+    /// Draws the input for a task.
+    /// @param ui `&mut egui::Ui` - where to draw
     fn ask_row(&mut self, ui: &mut egui::Ui) {
         let running = self.task.is_some();
         ui.horizontal(|ui| {
@@ -538,8 +613,20 @@ impl Bar {
             let chip = chip.fill(Color32::from_white_alpha(14)).corner_radius(12);
             if !running && ui.add(chip).clicked() {
                 self.settings.approval = self.settings.approval.next();
-                if let Err(e) = self.settings.save() {
-                    eprintln!("Not saved: {e:#}");
+                self.save_settings();
+            }
+            if cfg!(target_os = "macos") && !running {
+                let place = match (self.settings.background, self.background_app()) {
+                    (_, Some(app)) => format!("Only {app}"),
+                    (true, None) => "Only the app in front".into(),
+                    (false, None) => "Whole screen".into(),
+                };
+                let chip = egui::Button::new(RichText::new(place).size(12.0).color(GREY));
+                let chip = chip.fill(Color32::from_white_alpha(14)).corner_radius(12);
+                let tip = "Only: works in that app without your pointer, so you can keep working";
+                if ui.add(chip).on_hover_text(tip).clicked() {
+                    self.settings.background = !self.settings.background;
+                    self.save_settings();
                 }
             }
             if send {
@@ -550,7 +637,18 @@ impl Bar {
         });
     }
 
-    /// Returns true when the user presses Enter.
+    /// Saves the settings, or says why not.
+    fn save_settings(&self) {
+        if let Err(e) = self.settings.save() {
+            eprintln!("Not saved: {e:#}");
+        }
+    }
+
+    /// Draws the text input.
+    /// @param ui `&mut egui::Ui` - where to draw
+    /// @param hint `&str` - text while it is empty
+    /// @param width `f32` - width in points
+    /// @return `bool` - true when the user presses Enter
     fn input_field(&mut self, ui: &mut egui::Ui, hint: &str, width: f32) -> bool {
         let edit = egui::TextEdit::singleline(&mut self.input)
             .frame(egui::Frame::NONE)
@@ -566,6 +664,11 @@ impl Bar {
         edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
 
+    /// Draws a request for approval.
+    /// @param ui `&mut egui::Ui` - where to draw
+    /// @param action `&str` - what will happen
+    /// @param why `&str` - the model's reason
+    /// @param reason `&str` - why the user is asked
     fn approval(&mut self, ui: &mut egui::Ui, action: &str, why: &str, reason: &str) {
         ui.set_width(400.0);
         ui.horizontal_top(|ui| {
@@ -608,6 +711,9 @@ impl Bar {
         });
     }
 
+    /// Draws the state of voice input.
+    /// @param ui `&mut egui::Ui` - where to draw
+    /// @param voice `&Voice` - what to show
     fn voice_row(&mut self, ui: &mut egui::Ui, voice: &Voice) {
         self.wave.update(voice.level, ui.input(|i| i.time));
         ui.horizontal(|ui| {
@@ -629,10 +735,7 @@ impl Bar {
 
 impl eframe::App for Bar {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        match SHADOW > 0.0 {
-            true => [0.0; 4],
-            false => PANEL.to_normalized_gamma_f32(),
-        }
+        backdrop()
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -675,15 +778,14 @@ impl eframe::App for Bar {
             let shown = ui.scope_builder(builder, |ui| {
                 egui::Frame::new()
                     .fill(PANEL)
-                    .corner_radius(if SHADOW > 0.0 { 24 } else { 0 })
+                    .corner_radius(if TRANSPARENT { 24 } else { 0 })
                     .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(28)))
-                    .shadow(egui::Shadow {
-                        offset: [0, 4],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_black_alpha(if SHADOW > 0.0 { 110 } else { 0 }),
+                    .shadow(if TRANSPARENT {
+                        SHADOW
+                    } else {
+                        egui::Shadow::NONE
                     })
-                    .outer_margin(SHADOW)
+                    .outer_margin(MARGIN)
                     .inner_margin(vec2(14.0, 9.0))
                     .show(ui, |ui| self.contents(ui))
                     .response
@@ -698,7 +800,7 @@ impl eframe::App for Bar {
         }
         let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(ROOM);
         let place = match visible {
-            true => egui::pos2((monitor.x - self.size.x) / 2.0, TOP - SHADOW),
+            true => egui::pos2((monitor.x - self.size.x) / 2.0, TOP - MARGIN),
             false => OUT_OF_SIGHT,
         };
         let aside = !visible || self.voice.is_some() || matches!(self.mode, Mode::Working);
@@ -713,12 +815,16 @@ impl eframe::App for Bar {
     }
 }
 
-fn helmet(ui: &mut egui::Ui, size: f32) {
+/// Draws the logo.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param size `f32` - width in points
+pub(crate) fn helmet(ui: &mut egui::Ui, size: f32) {
     let icon = egui::Image::from_bytes("bytes://icon.png", ICON);
     ui.add(icon.fit_to_exact_size(vec2(size, size)));
 }
 
 /// Shows that something is happening.
+/// @param ui `&mut egui::Ui` - where to draw
 fn pulse(ui: &mut egui::Ui) {
     let (area, _) = ui.allocate_exact_size(vec2(26.0, 16.0), egui::Sense::hover());
     let time = ui.input(|i| i.time) as f32;
@@ -731,6 +837,9 @@ fn pulse(ui: &mut egui::Ui) {
     ui.ctx().request_repaint_after(Duration::from_millis(33));
 }
 
+/// Draws the name of a key.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param key `&str` - the name
 fn keycap(ui: &mut egui::Ui, key: &str) {
     let cap = egui::Frame::new().fill(Color32::from_white_alpha(24));
     cap.corner_radius(6)
@@ -738,6 +847,10 @@ fn keycap(ui: &mut egui::Ui, key: &str) {
         .show(ui, |ui| ui.label(RichText::new(key).size(11.0).color(GREY)));
 }
 
+/// Cuts a text and marks the cut.
+/// @param text `&str` - the text
+/// @param max `usize` - most characters
+/// @return `String` - the short text
 fn shorten(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
@@ -745,6 +858,8 @@ fn shorten(text: &str, max: usize) -> String {
     }
 }
 
+/// Sets the style of the bar.
+/// @param ctx `&egui::Context` - the egui context
 fn look(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
     ctx.set_theme(egui::Theme::Dark);
@@ -766,7 +881,6 @@ fn look(ctx: &egui::Context) {
     });
 }
 
-/// Moves the keyboard between this app and the one used before.
 #[cfg(target_os = "macos")]
 mod front {
     use objc2::{MainThreadMarker, rc::Retained};
@@ -774,10 +888,11 @@ mod front {
         NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
     };
 
-    pub type App = Retained<NSRunningApplication>;
+    pub(super) type App = Retained<NSRunningApplication>;
 
-    /// Comes to the front and returns the app that was there.
-    pub fn take() -> Option<App> {
+    /// Comes to the front.
+    /// @return `Option<App>` - the app that was there
+    pub(super) fn take() -> Option<App> {
         let main = MainThreadMarker::new()?;
         let before = NSWorkspace::sharedWorkspace().frontmostApplication();
         #[expect(
@@ -788,14 +903,23 @@ mod front {
         before.filter(|app| app.processIdentifier() != std::process::id().cast_signed())
     }
 
-    pub fn give_back(app: &App) {
+    /// Returns the keyboard to an app.
+    /// @param app `&App` - the app
+    pub(super) fn give_back(app: &App) {
         app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
+
+    /// Names an app.
+    /// @param app `&App` - the app
+    /// @return `Option<String>` - its name
+    pub(super) fn name(app: &App) -> Option<String> {
+        Some(app.localizedName()?.to_string())
     }
 }
 
 #[cfg(target_os = "windows")]
 mod front {
-    pub type App = isize;
+    pub(super) type App = isize;
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -803,26 +927,51 @@ mod front {
         safe fn SetForegroundWindow(window: isize) -> i32;
     }
 
-    pub fn take() -> Option<App> {
+    /// Comes to the front.
+    /// @return `Option<App>` - the app that was there
+    pub(super) fn take() -> Option<App> {
         Some(GetForegroundWindow()).filter(|window| *window != 0)
     }
 
-    pub fn give_back(app: &App) {
+    /// Returns the keyboard to an app.
+    /// @param app `&App` - the app
+    pub(super) fn give_back(app: &App) {
         SetForegroundWindow(*app);
+    }
+
+    /// Names an app; only the macOS bar works in the background.
+    /// @param _ `&App` - not used here
+    /// @return `Option<String>` - none
+    pub(super) fn name(_: &App) -> Option<String> {
+        None
     }
 }
 
 #[cfg(target_os = "linux")]
 mod front {
-    pub type App = ();
+    pub(super) type App = ();
 
-    pub fn take() -> Option<App> {
+    /// Comes to the front.
+    /// @return `Option<App>` - the app that was there
+    pub(super) fn take() -> Option<App> {
         None
     }
 
-    pub fn give_back((): &App) {}
+    /// Returns the keyboard to an app.
+    /// @param () `&App` - not used here
+    pub(super) fn give_back((): &App) {}
+
+    /// Names an app; only the macOS bar works in the background.
+    /// @param () `&App` - not used here
+    /// @return `Option<String>` - none
+    pub(super) fn name((): &App) -> Option<String> {
+        None
+    }
 }
 
+/// Adds the menu bar or tray icon.
+/// @param events `&Events` - where its clicks go
+/// @return `Result<tray_icon::TrayIcon>` - the icon, removed when dropped
 #[cfg(not(target_os = "linux"))]
 fn tray(events: &Events) -> Result<tray_icon::TrayIcon> {
     use tray_icon::{

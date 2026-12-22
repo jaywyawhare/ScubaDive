@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::recognizer;
 use crate::{http, overlay::Voice, speech::wav_file, stop::Stop};
 use anyhow::{Context, Result, bail, ensure};
 use cpal::{
@@ -16,11 +18,15 @@ const RATE: u32 = 16_000;
 const CHUNK: usize = RATE as usize / 50;
 
 pub trait Ears {
-    /// Returns `None` if nobody spoke.
+    /// Records and transcribes one sentence.
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<Option<String>>` - the text, or none if nobody spoke
     fn listen(&mut self, stop: &Stop) -> Result<Option<String>>;
 }
 
 pub enum Transcriber {
+    #[cfg(target_os = "macos")]
+    System,
     Local {
         model: PathBuf,
     },
@@ -32,8 +38,21 @@ pub enum Transcriber {
 }
 
 impl Transcriber {
+    /// Returns the one that comes with the system, if any.
+    /// @return `Option<Self>` - the transcriber
+    pub fn built_in() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        return Some(Self::System);
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// Checks that the transcriber can run.
+    /// @return `Result<()>` - an error that says what is missing
     pub fn check(&self) -> Result<()> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::System => recognizer::ready().map(|_| ()),
             Self::Local { model } => {
                 ensure!(model.is_file(), "there is no file {}", model.display());
                 let found = Command::new("whisper-cli").arg("--help").output();
@@ -45,9 +64,14 @@ impl Transcriber {
     }
 
     /// Transcribes mono 16 kHz samples.
+    /// @param samples `&[f32]` - the sound
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<Option<String>>` - the text, or none without words
     pub fn transcribe(&self, samples: &[f32], stop: &Stop) -> Result<Option<String>> {
         let wav = wav(samples);
         let text = match self {
+            #[cfg(target_os = "macos")]
+            Self::System => recognizer::transcribe(&wav_file(&wav)?, stop)?,
             Self::Local { model } => {
                 let path = wav_file(&wav)?;
                 let output = Command::new("whisper-cli")
@@ -67,7 +91,7 @@ impl Transcriber {
             }
             Self::Service { url, key, model } => {
                 let url = http::endpoint(url, "audio/transcriptions")?;
-                let headers = key.as_deref().map(http::bearer).into_iter().collect();
+                let headers = http::authorization(key.as_deref());
                 let reply = http::post_form(&url, &headers, model, &wav, stop)?;
                 let reply: serde_json::Value = serde_json::from_slice(&reply)
                     .context("the transcription service did not return JSON")?;
@@ -80,6 +104,8 @@ impl Transcriber {
 }
 
 /// Drops noise labels such as `[BLANK_AUDIO]` and `(music)`.
+/// @param text `&str` - raw transcript
+/// @return `Option<String>` - the text, or none without words
 fn words(text: &str) -> Option<String> {
     let mut depth = 0;
     let mut out = String::new();
@@ -115,6 +141,9 @@ impl Ears for Microphone {
 }
 
 impl Microphone {
+    /// Records until a pause, then transcribes.
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<Option<String>>` - the text, or none if nobody spoke
     fn hear(&mut self, stop: &Stop) -> Result<Option<String>> {
         eprintln!("Listening. Pause when you are done.");
         (self.show)(Some(Voice::listening(0.0, false)));
@@ -144,6 +173,7 @@ impl Microphone {
 }
 
 /// Names the default microphone without opening it.
+/// @return `Option<String>` - its name, if there is one
 pub fn microphone() -> Option<String> {
     let device = cpal::default_host().default_input_device()?;
     Some(device.description().ok()?.name().to_owned())
@@ -151,7 +181,10 @@ pub fn microphone() -> Option<String> {
 
 type Sound = Result<(u32, Vec<f32>)>;
 
-/// Opens the microphone and sends its sound until `closed` disconnects.
+/// Opens the microphone and sends its sound.
+/// @param tx `Sender<Sound>` - where the sound goes
+/// @param closed `&Receiver<()>` - ends the recording when disconnected
+/// @return `Result<()>` - an error if it cannot be used
 fn capture(tx: Sender<Sound>, closed: &Receiver<()>) -> Result<()> {
     let device = cpal::default_host().default_input_device();
     let device = device.context("No microphone found")?;
@@ -172,7 +205,9 @@ fn capture(tx: Sender<Sound>, closed: &Receiver<()>) -> Result<()> {
     Ok(())
 }
 
-/// Records while `judge`, given the loudness of each new chunk, wants more.
+/// Records while a function wants more.
+/// @param judge `impl FnMut(&[f32]) -> Take` - decides from the loudness of new chunks
+/// @return `Result<Option<Vec<f32>>>` - the sound, or none if dropped
 pub(crate) fn record(mut judge: impl FnMut(&[f32]) -> Take) -> Result<Option<Vec<f32>>> {
     let (tx, rx) = mpsc::channel();
     let (_open, closed) = mpsc::channel();
@@ -218,6 +253,10 @@ pub(crate) fn record(mut judge: impl FnMut(&[f32]) -> Take) -> Result<Option<Vec
 }
 
 /// Sends mono chunks from the audio thread.
+/// @param device `&cpal::Device` - the microphone
+/// @param config `StreamConfig` - its format
+/// @param tx `Sender<Sound>` - where the sound goes
+/// @return `Result<cpal::Stream>` - the stream
 fn open<T>(device: &cpal::Device, config: StreamConfig, tx: Sender<Sound>) -> Result<cpal::Stream>
 where
     T: SizedSample,
@@ -246,6 +285,9 @@ struct Resampler {
 }
 
 impl Resampler {
+    /// Prepares a conversion to 16 kHz.
+    /// @param rate `u32` - samples per second of the input
+    /// @return `Self` - the converter
     fn new(rate: u32) -> Self {
         Self {
             step: f64::from(RATE) / f64::from(rate.max(1)),
@@ -256,6 +298,9 @@ impl Resampler {
         }
     }
 
+    /// Converts more sound.
+    /// @param input `&[f32]` - new samples
+    /// @param output `&mut Vec<f32>` - where the result is added
     fn add(&mut self, input: &[f32], output: &mut Vec<f32>) {
         for sample in input {
             self.sum += sample;
@@ -273,6 +318,9 @@ impl Resampler {
     }
 }
 
+/// Measures the loudness of a chunk.
+/// @param chunk `&[f32]` - the samples
+/// @return `f32` - 0 to 1
 fn loudness(chunk: &[f32]) -> f32 {
     (chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len().max(1) as f32).sqrt()
 }
@@ -310,10 +358,15 @@ impl Endpoint {
     const LONGEST: u32 = Self::PER_SECOND * 60;
     const SHORTEST: u32 = Self::PER_SECOND / 5;
 
+    /// Tells whether enough speech was heard.
+    /// @return `bool` - true if so
     pub(crate) fn speaking(&self) -> bool {
         self.speech >= Self::SHORTEST
     }
 
+    /// Finds the end of speech.
+    /// @param loudness `f32` - loudness of the next chunk
+    /// @return `Hearing` - the state so far
     pub(crate) fn add(&mut self, loudness: f32) -> Hearing {
         self.chunks += 1;
         let loud = loudness > (self.noise * 3.0).max(0.01);
@@ -344,6 +397,9 @@ impl Endpoint {
     }
 }
 
+/// Builds a sound file.
+/// @param samples `&[f32]` - mono 16 kHz samples
+/// @return `Vec<u8>` - the WAV file
 fn wav(samples: &[f32]) -> Vec<u8> {
     let size = samples.len() as u32 * 2;
     let mut out = b"RIFF".to_vec();
@@ -363,6 +419,9 @@ fn wav(samples: &[f32]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    /// Plays chunks of sound.
+    /// @param levels `&[(f32, u32)]` - loudness and number of chunks
+    /// @return `Hearing` - the last state
     fn hear(levels: &[(f32, u32)]) -> Hearing {
         let mut endpoint = Endpoint::default();
         let mut last = Hearing::Waiting;

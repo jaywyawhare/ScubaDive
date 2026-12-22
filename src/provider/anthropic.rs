@@ -20,6 +20,15 @@ pub struct Anthropic {
 }
 
 impl Anthropic {
+    /// Prepares a conversation with the Claude API.
+    /// @param base_url `&str` - service address
+    /// @param model `&str` - its name
+    /// @param effort `Option<&str>` - reasoning effort
+    /// @param fallback `bool` - retry declined requests on another model
+    /// @param fast `bool` - faster output
+    /// @param system `&str` - the instructions
+    /// @param tools `&[Tool]` - what it may call
+    /// @return `Result<Self>` - the provider
     pub fn new(
         base_url: &str,
         model: &str,
@@ -63,6 +72,8 @@ impl Anthropic {
         })
     }
 
+    /// Builds the headers of a request.
+    /// @return `Result<Headers>` - the headers
     fn headers(&self) -> Result<Headers> {
         let mut headers = vec![
             ("anthropic-version", "2026-10-21".to_owned()),
@@ -75,6 +86,9 @@ impl Anthropic {
     }
 }
 
+/// Tells whether a model can fall back to another.
+/// @param model `&str` - its name
+/// @return `bool` - true if it can
 fn supports_fallback(model: &str) -> bool {
     ["claude-opus-5", "claude-fable-5", "claude-sonnet-5-5"]
         .iter()
@@ -82,6 +96,7 @@ fn supports_fallback(model: &str) -> bool {
 }
 
 /// Returns the auth header from the environment or `ant auth login`.
+/// @return `Result<(&'static str, String)>` - name and value
 pub fn credential() -> Result<(&'static str, String)> {
     if let Some(key) = http::key("ANTHROPIC_API_KEY") {
         return Ok(("x-api-key", key));
@@ -99,7 +114,10 @@ pub fn credential() -> Result<(&'static str, String)> {
     Ok(http::bearer(&token))
 }
 
-fn blocks(view: &View) -> impl Iterator<Item = Value> {
+/// Converts a view for Claude.
+/// @param view `&View` - the message
+/// @return `impl Iterator<Item = Value>` - its content blocks
+pub(super) fn blocks(view: &View) -> impl Iterator<Item = Value> {
     view.parts().into_iter().map(|part| match part {
         Part::Text(text) => json!({"type": "text", "text": text}),
         Part::Image(jpeg) => json!({"type": "image", "source":
@@ -165,7 +183,6 @@ impl Provider for Anthropic {
     }
 }
 
-/// A streamed reply, rebuilt exactly, because it has to be sent back unchanged.
 #[derive(Default)]
 struct Reply {
     blocks: Vec<Value>,
@@ -175,7 +192,9 @@ struct Reply {
 }
 
 impl Reply {
-    /// Adds an event, and returns the part of the reply that it completes.
+    /// Adds an event of the stream.
+    /// @param event `Value` - the event
+    /// @return `Result<Option<Piece>>` - the part of the reply that it completes
     fn add(&mut self, mut event: Value) -> Result<Option<Piece>> {
         match event["type"].as_str() {
             Some("content_block_start") => {
@@ -249,6 +268,9 @@ impl Reply {
 mod tests {
     use super::*;
 
+    /// Adds every event.
+    /// @param events `Vec<Value>` - the stream
+    /// @return `(Reply, Vec<Piece>)` - the reply and its parts
     fn add_all(events: Vec<Value>) -> (Reply, Vec<Piece>) {
         let mut reply = Reply::default();
         let pieces = events.into_iter().filter_map(|e| reply.add(e).unwrap());
@@ -256,15 +278,25 @@ mod tests {
         (reply, pieces)
     }
 
+    /// Builds the start of a block.
+    /// @param block `Value` - the block
+    /// @return `Value` - the event
     fn start(block: Value) -> Value {
         json!({"type": "content_block_start", "content_block": block})
     }
+    /// Builds a piece of a block.
+    /// @param delta `Value` - the piece
+    /// @return `Value` - the event
     fn delta(delta: Value) -> Value {
         json!({"type": "content_block_delta", "delta": delta})
     }
+    /// Builds the end of a block.
+    /// @return `Value` - the event
     fn stop() -> Value {
         json!({"type": "content_block_stop"})
     }
+    /// Builds the start of a look call.
+    /// @return `Value` - the event
     fn look() -> Value {
         start(json!({"type": "tool_use", "id": "t1", "name": "look", "input": {}}))
     }

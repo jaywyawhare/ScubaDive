@@ -4,7 +4,7 @@ use crate::{
     screen::{Area, Shot},
 };
 use std::{collections::HashSet, time::Duration};
-use xa11y::{App, AppExt, CaptureOptions, Role};
+use xa11y::{App, AppExt, CaptureOptions, CapturedNode, Role};
 
 const READ_TIME: Duration = Duration::from_millis(1500);
 const MAX_READ: usize = 3000;
@@ -18,10 +18,12 @@ pub struct Element {
     pub area: Area,
     pub focused: bool,
     pub password: bool,
+    pub dialog: String,
 }
 
 impl Element {
     /// Describes the control; its name is untrusted.
+    /// @return `String` - role and name
     pub fn label(&self) -> String {
         let role = self.role.replace('_', " ");
         match self.name.trim() {
@@ -30,6 +32,20 @@ impl Element {
         }
     }
 
+    /// Adds the dialog's text to a button that could carry it out.
+    /// @return `String` - the label, with the dialog if it matters
+    pub fn in_context(&self) -> String {
+        const WAYS_OUT: [&str; 6] = ["cancel", "no", "close", "back", "don't", "keep"];
+        let name = self.name.to_lowercase().replace('’', "'");
+        let first = name.split_whitespace().next().unwrap_or_default();
+        if self.dialog.is_empty() || self.role != "button" || WAYS_OUT.contains(&first) {
+            return self.label();
+        }
+        format!("{} in the dialog \"{}\"", self.label(), self.dialog)
+    }
+
+    /// Returns the middle of the control.
+    /// @return `Point` - OS coordinates
     pub fn center(&self) -> Point {
         Point {
             x: self.area.x + self.area.width / 2.0,
@@ -38,6 +54,8 @@ impl Element {
     }
 
     /// Compares role, name and place, not value.
+    /// @param other `&Element` - control to compare
+    /// @return `bool` - true if they match
     pub fn same_target(&self, other: &Element) -> bool {
         let close = |a: f64, b: f64| (a - b).abs() <= 3.0;
         self.role == other.role
@@ -50,6 +68,9 @@ impl Element {
 }
 
 /// Returns the smallest control at a point.
+/// @param elements `impl IntoIterator<Item = &'a Element>` - controls to search
+/// @param p `Point` - OS coordinates
+/// @return `Option<&'a Element>` - the control
 pub fn at<'a>(elements: impl IntoIterator<Item = &'a Element>, p: Point) -> Option<&'a Element> {
     elements
         .into_iter()
@@ -58,11 +79,19 @@ pub fn at<'a>(elements: impl IntoIterator<Item = &'a Element>, p: Point) -> Opti
 }
 
 /// Writes the numbered list for the model.
+/// @param elements `&[Element]` - the controls
+/// @param shot `&Shot` - screenshot the positions refer to
+/// @param coordinates `Coordinates` - how the model gives positions
+/// @return `String` - the list
 pub fn list(elements: &[Element], shot: &Shot, coordinates: Coordinates) -> String {
     if elements.is_empty() {
         return "No controls were reported for the focused app. Use positions.".into();
     }
-    let mut out = String::from("Controls in the focused app, for click_element:");
+    let mut out = String::new();
+    if let Some(e) = elements.iter().find(|e| !e.dialog.is_empty()) {
+        out.push_str(&format!("A dialog is open: \"{}\"\n\n", e.dialog));
+    }
+    out.push_str("Controls in the focused app, for click_element:");
     for (id, e) in elements.iter().enumerate() {
         let p = shot.to_model(shot.from_desktop(e.center()), coordinates);
         out.push_str(&format!(
@@ -87,7 +116,6 @@ pub fn list(elements: &[Element], shot: &Shot, coordinates: Coordinates) -> Stri
 pub struct Reader {
     web_enabled: HashSet<u32>,
     pub password_focused: bool,
-    /// The last result, with handles that can be pressed directly.
     pub last: Vec<(Element, xa11y::Element)>,
 }
 
@@ -99,7 +127,11 @@ pub struct Placement {
 }
 
 impl Reader {
-    /// Reads the controls of app `pid`; lists none without a placement.
+    /// Reads the controls of an app.
+    /// @param pid `Option<u32>` - its process, or none for the focused app
+    /// @param visible `Area` - area to stay within
+    /// @param placement `Option<Placement>` - where its window is
+    /// @return `Vec<Element>` - the controls, none without a placement
     pub fn read(
         &mut self,
         pid: Option<u32>,
@@ -160,6 +192,7 @@ impl Reader {
                     area,
                     focused: e.states.focused,
                     password: e.states.password,
+                    dialog: dialog(&capture.nodes, node.parent),
                 };
                 let shown = area.width >= 3.0 && area.height >= 3.0;
                 (shown && visible.contains(element.center()))
@@ -171,12 +204,39 @@ impl Reader {
     }
 }
 
+/// Joins the texts of the closest dialog around a node.
+/// @param nodes `&[CapturedNode]` - everything in the app
+/// @param at `Option<usize>` - place of the node's parent
+/// @return `String` - the texts, empty outside a dialog
+fn dialog(nodes: &[CapturedNode], mut at: Option<usize>) -> String {
+    let around = loop {
+        match at.and_then(|i| nodes.get(i)) {
+            Some(n) if matches!(n.element.role, Role::Dialog | Role::Alert) => break n,
+            Some(n) => at = n.parent,
+            None => return String::new(),
+        }
+    };
+    let inside = nodes[around.index + 1..]
+        .iter()
+        .take_while(|n| n.depth > around.depth)
+        .filter(|n| matches!(n.element.role, Role::StaticText | Role::Heading));
+    let texts = std::iter::once(around)
+        .chain(inside)
+        .filter_map(|n| n.element.name.as_ref().or(n.element.value.as_ref()));
+    let texts: Vec<_> = texts.map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+    clean(&texts.join(" "), 300)
+}
+
 /// Names the focused app through the accessibility API.
+/// @return `Option<String>` - its name and process
 pub fn focused_app() -> Option<String> {
     let app = App::foreground(Duration::ZERO).ok()?;
     Some(format!("{} ({})", app.name, app.pid.unwrap_or_default()))
 }
 
+/// Tells whether a role is worth listing without a name.
+/// @param role `Role` - the role
+/// @return `bool` - true if it is
 fn interactive(role: Role) -> bool {
     matches!(
         role,

@@ -9,7 +9,6 @@ use std::{
     time::Duration,
 };
 
-/// Codex features that could act on this computer by themselves.
 const OFF: [&str; 14] = [
     "shell_tool",
     "unified_exec",
@@ -27,8 +26,11 @@ const OFF: [&str; 14] = [
     "tool_suggest",
 ];
 
-/// Answers a chat request with the signed-in `codex` command, used only as a model.
-pub fn reply(body: &Value, stop: &Stop) -> Result<Value> {
+/// Answers a chat request with the `codex` command.
+/// @param body `&Value` - the request
+/// @param stop `&Stop` - ends the wait early
+/// @return `Result<Value>` - the reply, as from a chat service
+pub(super) fn reply(body: &Value, stop: &Stop) -> Result<Value> {
     let folder = tempfile::tempdir()?;
     let mut prompt = String::new();
     let mut command = Service::Codex.command()?;
@@ -109,7 +111,9 @@ pub fn reply(body: &Value, stop: &Stop) -> Result<Value> {
         "message": {"role": "assistant", "content": text}}]}))
 }
 
-/// Returns the last message, or an error if Codex did anything but answer.
+/// Reads the events, and refuses any act of its own.
+/// @param events `&str` - JSON lines
+/// @return `Result<Option<String>>` - the last message
 fn answer(events: &str) -> Result<Option<String>> {
     let mut text = None;
     for event in events
@@ -126,6 +130,10 @@ fn answer(events: &str) -> Result<Option<String>> {
     Ok(text)
 }
 
+/// Finds what went wrong.
+/// @param events `&str` - JSON lines
+/// @param errors `&str` - what it printed
+/// @return `String` - the message
 fn problem(events: &str, errors: &str) -> String {
     let last = events.lines().rev().find(|l| l.contains("\"message\""));
     let text = last.unwrap_or(errors.trim());

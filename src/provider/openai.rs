@@ -10,7 +10,6 @@ use std::collections::VecDeque;
 const KEEP_VIEWS: usize = 3;
 
 pub struct OpenAi {
-    /// `None` asks the `codex` command.
     url: Option<String>,
     key: Option<String>,
     base: Value,
@@ -20,6 +19,15 @@ pub struct OpenAi {
 }
 
 impl OpenAi {
+    /// Prepares a conversation with an OpenAI-compatible service.
+    /// @param base_url `Option<&str>` - service address, or none for `codex`
+    /// @param key `Option<String>` - its key
+    /// @param model `&str` - its name
+    /// @param effort `Option<&str>` - reasoning effort
+    /// @param system `&str` - the instructions
+    /// @param tools `&[Tool]` - what it may call
+    /// @param text_calls `bool` - read calls from the text
+    /// @return `Result<Self>` - the provider
     pub fn new(
         base_url: Option<&str>,
         key: Option<String>,
@@ -59,11 +67,14 @@ impl OpenAi {
         })
     }
 
+    /// Sends the conversation and waits for the reply.
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<Turn>` - the reply
     fn reply(&mut self, stop: &Stop) -> Result<Turn> {
         let mut body = self.base.clone();
         body["messages"] = json!(self.messages);
         check_size(&body)?;
-        let headers = self.key.as_deref().map(http::bearer).into_iter().collect();
+        let headers = http::authorization(self.key.as_deref());
         let mut reply = match &self.url {
             Some(url) => http::post(url, &headers, &body, stop)?,
             None => codex::reply(&body, stop)?,
@@ -76,6 +87,9 @@ impl OpenAi {
         Ok(turn)
     }
 
+    /// Adds a message and drops older images.
+    /// @param intro `&str` - text before it
+    /// @param view `&View` - the message
     fn push_view(&mut self, intro: &str, view: &View) {
         let mut content: Vec<_> = view
             .parts()
@@ -110,18 +124,15 @@ impl Provider for OpenAi {
     }
 
     fn results(&mut self, results: &[CallResult], view: &View) {
-        let intro = match self.text_calls {
-            true => text::results(results),
-            false => String::new(),
-        };
-        if !self.text_calls {
-            self.messages.extend(
-                results
-                    .iter()
-                    .map(|r| json!({"role": "tool", "tool_call_id": r.id, "content": r.said()})),
-            );
+        if self.text_calls {
+            return self.push_view(&text::results(results), view);
         }
-        self.push_view(&intro, view);
+        self.messages.extend(
+            results
+                .iter()
+                .map(|r| json!({"role": "tool", "tool_call_id": r.id, "content": r.said()})),
+        );
+        self.push_view("", view);
     }
 
     fn next(&mut self, stop: &Stop) -> Result<Piece> {
@@ -132,6 +143,9 @@ impl Provider for OpenAi {
     }
 }
 
+/// Reads a reply.
+/// @param reply `&Value` - JSON from the service
+/// @return `Result<Turn>` - the reply
 fn parse(reply: &Value) -> Result<Turn> {
     let choice = reply["choices"].get(0).context("reply has no choices")?;
     let message = &choice["message"];

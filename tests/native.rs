@@ -64,7 +64,8 @@ fn overlay_appears_without_taking_focus_or_showing_in_screenshots() {
         x: x + 150.0,
         y: y - 4.5,
     });
-    let [r, g, b] = during.pixel(edge);
+    let image = image::load_from_memory(&during.jpeg().unwrap()).unwrap();
+    let [r, g, b] = image.to_rgb8().get_pixel(edge.x as u32, edge.y as u32).0;
     let visible = r > 200 && (90..160).contains(&g) && b < 90;
     let hidden = cfg!(any(target_os = "macos", target_os = "windows"));
     assert_eq!(visible, !hidden, "pixel is {r} {g} {b}");

@@ -47,7 +47,10 @@ enum Gesture {
 }
 
 impl Gesture {
-    /// Tells a hold, a double tap and a shortcut that includes the key apart.
+    /// Tells a hold, a double tap and a shortcut apart.
+    /// @param keys `Keys` - what is held
+    /// @param now `Instant` - the time
+    /// @return `Option<Event>` - what just happened
     fn update(&mut self, keys: Keys, now: Instant) -> Option<Event> {
         let (next, event) = match *self {
             Self::Idle if keys.talk && keys.other => (Self::Ignored, None),
@@ -72,24 +75,25 @@ impl Gesture {
         event
     }
 
+    /// Tells whether recording goes on without the key.
+    /// @return `bool` - true if it does
     fn hands_free(self) -> bool {
         matches!(self, Self::Locking | Self::Locked | Self::Unlocking)
     }
 }
 
 pub struct Dictation<'a> {
-    /// Without one, only taps count.
     pub transcriber: Option<&'a Transcriber>,
     pub key: Keycode,
     pub show: &'a mut dyn FnMut(Option<Voice>),
     pub tapped: &'a mut dyn FnMut(),
-    /// Uses the text and says what happened.
     pub deliver: &'a mut dyn FnMut(&str) -> Result<Option<&'static str>>,
     pub stop: &'a Stop,
 }
 
 impl Dictation<'_> {
     /// Delivers what is said while the key is held, until a stop is requested.
+    /// @return `Result<()>` - an error if keys cannot be read
     pub fn run(&mut self) -> Result<()> {
         ensure!(
             !desktop::is_wayland(),
@@ -127,12 +131,18 @@ impl Dictation<'_> {
         Ok(())
     }
 
+    /// Shows a message for a moment.
+    /// @param emoji `&str` - its icon
+    /// @param text `&str` - the message
     fn notice(&mut self, emoji: &str, text: &str) {
         (self.show)(Some(Voice::new(emoji, text)));
         self.stop.sleep(NOTICE);
     }
 
-    /// Records, transcribes and delivers; returns `None` if cancelled.
+    /// Records, transcribes and delivers once.
+    /// @param keys `&dyn Fn() -> Keys` - reads what is held
+    /// @param gesture `&mut Gesture` - the gesture so far, updated
+    /// @return `Result<Option<&'static str>>` - what was done, or none if cancelled
     fn dictate_once(
         &mut self,
         keys: &dyn Fn() -> Keys,
@@ -193,6 +203,8 @@ impl Dictation<'_> {
 }
 
 /// Types the text into the focused app.
+/// @param text `&str` - the text
+/// @return `Result<Option<&'static str>>` - what was done
 pub fn type_out(text: &str) -> Result<Option<&'static str>> {
     desktop::type_text(&format!("{text} "))?;
     Ok(Some("Typed"))
@@ -209,6 +221,9 @@ mod tests {
     };
     const DOWN: Keys = Keys { talk: true, ..UP };
 
+    /// Plays key changes.
+    /// @param steps `&[(u64, Keys)]` - milliseconds and held keys
+    /// @return `Vec<Event>` - the events
     fn events(steps: &[(u64, Keys)]) -> Vec<Event> {
         let start = Instant::now();
         let mut gesture = Gesture::Idle;

@@ -1,4 +1,4 @@
-use super::{CallResult, Part, Piece, Provider, Service, Turn, View, base64, text};
+use super::{CallResult, End, Piece, Provider, Service, View, anthropic::blocks, text};
 use crate::{action::Tool, stop::Stop};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -13,7 +13,6 @@ use std::{
 };
 use tempfile::TempDir;
 
-/// Settings of Claude Code that choose the account; the rest would tie it to another session.
 const ACCOUNT: [&str; 5] = [
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_OAUTH_TOKEN",
@@ -22,7 +21,6 @@ const ACCOUNT: [&str; 5] = [
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-/// The signed-in `claude` command, used only as a model, in one session per task.
 pub struct ClaudeCode {
     child: Child,
     input: ChildStdin,
@@ -30,9 +28,18 @@ pub struct ClaudeCode {
     message: Vec<Value>,
     pieces: VecDeque<Piece>,
     folder: TempDir,
+    asked: bool,
+    written: String,
+    queued: usize,
 }
 
 impl ClaudeCode {
+    /// Starts `claude` without tools, as a model only.
+    /// @param model `Option<&str>` - its name
+    /// @param effort `Option<&str>` - reasoning effort
+    /// @param system `&str` - the instructions
+    /// @param tools `&[Tool]` - what it may call
+    /// @return `Result<Self>` - the provider
     pub fn new(
         model: Option<&str>,
         effort: Option<&str>,
@@ -45,6 +52,7 @@ impl ClaudeCode {
         let mut command = Service::ClaudeCode.command()?;
         command
             .args(["-p", "--verbose", "--input-format", "stream-json"])
+            .arg("--include-partial-messages")
             .args(["--output-format", "stream-json"])
             .args(["--tools", "", "--strict-mcp-config"])
             .args(["--setting-sources", "", "--disable-slash-commands"])
@@ -86,44 +94,73 @@ impl ClaudeCode {
             message: vec![],
             pieces: VecDeque::new(),
             folder,
+            asked: false,
+            written: String::new(),
+            queued: 0,
         })
     }
 
-    fn push_view(&mut self, view: &View) {
-        self.message
-            .extend(view.parts().into_iter().map(|part| match part {
-                Part::Text(text) => json!({"type": "text", "text": text}),
-                Part::Image(jpeg) => json!({"type": "image", "source":
-                    {"type": "base64", "media_type": "image/jpeg", "data": base64(jpeg)}}),
-            }));
-    }
-
+    /// Says why the command ended.
+    /// @return `String` - the message
     fn problem(&self) -> String {
         let errors = fs::read_to_string(self.folder.path().join("problems")).unwrap_or_default();
         let errors: String = errors.trim().chars().take(400).collect();
         format!("claude ended early. {errors}")
     }
 
-    fn reply(&mut self, stop: &Stop) -> Result<Turn> {
+    /// Sends the message.
+    /// @return `Result<()>` - an error if claude ended
+    fn ask(&mut self) -> Result<()> {
         let content = std::mem::take(&mut self.message);
         let line = json!({"type": "user", "message": {"role": "user", "content": content}});
         writeln!(self.input, "{line}").with_context(|| self.problem())?;
-        loop {
-            ensure!(!stop.requested(), "stopped");
-            match self.events.recv_timeout(Duration::from_millis(50)) {
-                Ok(event) => {
-                    if let Some(text) = answer(&event)? {
-                        return Ok(text::turn(text));
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => bail!(self.problem()),
-            }
+        (self.asked, self.queued) = (true, 0);
+        self.written.clear();
+        Ok(())
+    }
+
+    /// Queues the calls that are complete so far.
+    fn early(&mut self) {
+        let Some((said, calls)) = text::so_far(&self.written) else {
+            return;
+        };
+        if self.queued == 0 && !calls.is_empty() {
+            self.pieces.push_back(Piece::Text(said));
         }
+        let new = calls.into_iter().skip(self.queued);
+        let before = self.pieces.len();
+        self.pieces.extend(new.map(Piece::Call));
+        self.queued += self.pieces.len() - before;
+    }
+
+    /// Queues what is left of a whole reply.
+    /// @param reply `String` - the reply
+    fn last(&mut self, reply: String) {
+        self.asked = false;
+        let turn = text::turn(reply);
+        if self.queued == 0 {
+            return self.pieces.extend(turn.into_pieces());
+        }
+        if matches!(turn.end, End::Complete) {
+            let rest = turn.calls.into_iter().skip(self.queued);
+            self.pieces.extend(rest.map(Piece::Call));
+        }
+        self.pieces.push_back(Piece::End(End::Complete));
     }
 }
 
-/// Returns the reply once it is complete, or an error if the session has tools of its own.
+/// Reads the text a streamed event adds.
+/// @param event `&Value` - the event
+/// @return `Option<&str>` - the text
+fn added(event: &Value) -> Option<&str> {
+    let delta = &event["event"]["delta"];
+    let text = event["type"] == "stream_event" && delta["type"] == "text_delta";
+    text.then(|| delta["text"].as_str()).flatten()
+}
+
+/// Reads an event, and refuses a session with tools of its own.
+/// @param event `&Value` - the event
+/// @return `Result<Option<String>>` - the reply, once it is complete
 fn answer(event: &Value) -> Result<Option<String>> {
     if event["type"] == "system" && event["subtype"] == "init" {
         let none = |key: &str| event[key].as_array().is_some_and(Vec::is_empty);
@@ -142,7 +179,7 @@ fn answer(event: &Value) -> Result<Option<String>> {
 
 impl Provider for ClaudeCode {
     fn start(&mut self, view: &View) {
-        self.push_view(view);
+        self.message.extend(blocks(view));
     }
 
     fn results(&mut self, results: &[CallResult], view: &View) {
@@ -150,14 +187,31 @@ impl Provider for ClaudeCode {
         if !text.is_empty() {
             self.message.push(json!({"type": "text", "text": text}));
         }
-        self.push_view(view);
+        self.message.extend(blocks(view));
     }
 
     fn next(&mut self, stop: &Stop) -> Result<Piece> {
-        if self.pieces.is_empty() {
-            self.pieces = self.reply(stop)?.into_pieces();
+        loop {
+            if let Some(piece) = self.pieces.pop_front() {
+                return Ok(piece);
+            }
+            if !self.asked {
+                self.ask()?;
+            }
+            ensure!(!stop.requested(), "stopped");
+            match self.events.recv_timeout(Duration::from_millis(50)) {
+                Ok(event) => {
+                    if let Some(reply) = answer(&event)? {
+                        self.last(reply);
+                    } else if let Some(more) = added(&event) {
+                        self.written.push_str(more);
+                        self.early();
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => bail!(self.problem()),
+            }
         }
-        self.pieces.pop_front().context("the reply was empty")
     }
 }
 

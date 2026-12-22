@@ -1,5 +1,6 @@
 use crate::{
-    app::{Approval, Settings},
+    app::{Approval, ICON, Settings, helmet},
+    desktop::screen_permission,
     dictate,
     http::save_key,
     provider::Service,
@@ -7,15 +8,20 @@ use crate::{
 };
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, pos2, vec2};
 
-pub const WATER: Color32 = Color32::from_rgb(28, 54, 224);
+pub(crate) const WATER: Color32 = Color32::from_rgb(28, 54, 224);
 const FOAM: Color32 = Color32::from_rgb(246, 244, 236);
 const PALE: Color32 = Color32::from_rgb(184, 196, 255);
 const ROW: Color32 = Color32::from_rgb(52, 76, 232);
 const SIZE: egui::Vec2 = vec2(460.0, 620.0);
-pub const PERMISSIONS: usize = 2;
+pub(crate) const PERMISSIONS: usize = 2;
 const LAST: usize = 3;
 const LOW: f32 = 42.0;
 const TALL: f32 = 64.0;
+const SPEEDS: [(&str, &str); 3] = [
+    ("haiku", "Fastest"),
+    ("sonnet", "Balanced"),
+    ("opus", "Smartest"),
+];
 const OTHERS: [(Service, &str); 6] = [
     (
         Service::Anthropic,
@@ -28,8 +34,7 @@ const OTHERS: [(Service, &str); 6] = [
     (Service::Demo, "Shows how it looks. Nothing is clicked."),
 ];
 
-/// The setup that runs once, and again when the user asks for it.
-pub struct Onboarding {
+pub(crate) struct Onboarding {
     pub settings: Settings,
     step: usize,
     key: String,
@@ -39,7 +44,11 @@ pub struct Onboarding {
 }
 
 impl Onboarding {
-    pub fn new(settings: Settings, step: usize) -> Self {
+    /// Prepares the setup.
+    /// @param settings `Settings` - values to start with
+    /// @param step `usize` - page to start at
+    /// @return `Self` - the setup
+    pub(crate) fn new(settings: Settings, step: usize) -> Self {
         Self {
             installed: Service::HARNESSES.map(|s| s.command().is_ok()),
             others: !Service::HARNESSES.contains(&settings.provider),
@@ -50,8 +59,11 @@ impl Onboarding {
         }
     }
 
-    /// Shows the window; returns true once the user is done.
-    pub fn show(&mut self, ctx: &egui::Context, closed: &mut bool) -> bool {
+    /// Shows the window.
+    /// @param ctx `&egui::Context` - the egui context
+    /// @param closed `&mut bool` - set when the user closes it
+    /// @return `bool` - true once the user is done
+    pub(crate) fn show(&mut self, ctx: &egui::Context, closed: &mut bool) -> bool {
         let window = egui::ViewportBuilder::default()
             .with_title("ScubaDive")
             .with_inner_size(SIZE)
@@ -60,7 +72,7 @@ impl Onboarding {
             .with_fullsize_content_view(true)
             .with_title_shown(false)
             .with_titlebar_shown(false)
-            .with_icon(eframe::icon_data::from_png_bytes(crate::app::ICON).unwrap_or_default());
+            .with_icon(eframe::icon_data::from_png_bytes(ICON).unwrap_or_default());
         let mut done = false;
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("setup"), window, |ui, _| {
             *closed = ui.input(|i| i.viewport().close_requested());
@@ -76,6 +88,9 @@ impl Onboarding {
         done
     }
 
+    /// Draws the current page.
+    /// @param ui `&mut egui::Ui` - where to draw
+    /// @return `bool` - true once the user is done
     fn page(&mut self, ui: &mut egui::Ui) -> bool {
         match self.step {
             0 => welcome(ui),
@@ -106,6 +121,8 @@ impl Onboarding {
         done
     }
 
+    /// Checks the page and goes on.
+    /// @return `bool` - true once the user is done
     fn next(&mut self) -> bool {
         self.problem.clear();
         if self.step == 1 {
@@ -143,6 +160,8 @@ impl Onboarding {
         false
     }
 
+    /// Draws the choice of a model.
+    /// @param ui `&mut egui::Ui` - where to draw
     fn model(&mut self, ui: &mut egui::Ui) {
         title(
             ui,
@@ -163,6 +182,9 @@ impl Onboarding {
             self.others = !self.others;
         }
         if !self.others {
+            if self.settings.provider == Service::ClaudeCode {
+                self.speed(ui);
+            }
             return;
         }
         for pair in OTHERS.chunks(3) {
@@ -191,6 +213,26 @@ impl Onboarding {
         }
     }
 
+    /// Draws the choice between Claude Code's models.
+    /// @param ui `&mut egui::Ui` - where to draw
+    fn speed(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Speed (optional)").size(14.0));
+        let model = &mut self.settings.model;
+        ui.columns(SPEEDS.len(), |sides| {
+            for (ui, (name, label)) in sides.iter_mut().zip(SPEEDS) {
+                let chosen = model == name;
+                if row(ui, label, "", chosen, LOW).clicked() {
+                    *model = if chosen { "" } else { name }.into();
+                }
+            }
+        });
+    }
+
+    /// Draws one service.
+    /// @param ui `&mut egui::Ui` - where to draw
+    /// @param service `Service` - the service
+    /// @param note `&str` - text on the right
     fn choice(&mut self, ui: &mut egui::Ui, service: Service, note: &str) {
         let height = if self.others { LOW } else { TALL };
         let chosen = self.settings.provider == service;
@@ -202,6 +244,8 @@ impl Onboarding {
         }
     }
 
+    /// Draws the last page: keys, voice and approval.
+    /// @param ui `&mut egui::Ui` - where to draw
     fn habits(&mut self, ui: &mut egui::Ui) {
         title(ui, "One key does it all", "It works from any app.");
         let key = match dictate::DEFAULT_KEY {
@@ -225,7 +269,10 @@ impl Onboarding {
         field(
             ui,
             &mut self.settings.speech_model,
-            "For voice: path to a whisper.cpp model",
+            match cfg!(target_os = "macos") {
+                true => "Optional: path to a whisper.cpp model for voice",
+                false => "For voice: path to a whisper.cpp model",
+            },
             false,
         );
         ui.add_space(12.0);
@@ -239,10 +286,15 @@ impl Onboarding {
     }
 }
 
+/// Tells whether the user has to name a model.
+/// @param service `Service` - the service
+/// @return `bool` - true if so
 fn needs_model(service: Service) -> bool {
     !matches!(service, Service::Anthropic | Service::Demo) && !Service::HARNESSES.contains(&service)
 }
 
+/// Sets the style of the setup.
+/// @param ui `&mut egui::Ui` - where to draw
 fn look(ui: &mut egui::Ui) {
     let style = ui.style_mut();
     style.visuals.override_text_color = Some(FOAM);
@@ -253,11 +305,12 @@ fn look(ui: &mut egui::Ui) {
     style.spacing.item_spacing = vec2(8.0, 8.0);
 }
 
+/// Draws the first page.
+/// @param ui `&mut egui::Ui` - where to draw
 fn welcome(ui: &mut egui::Ui) {
     ui.vertical_centered(|ui| {
         ui.add_space(84.0);
-        let icon = egui::Image::from_bytes("bytes://icon.png", crate::app::ICON);
-        ui.add(icon.fit_to_exact_size(vec2(168.0, 168.0)));
+        helmet(ui, 168.0);
         ui.add_space(10.0);
         ui.label(RichText::new("ScubaDive").size(38.0));
         ui.add_space(2.0);
@@ -269,6 +322,8 @@ fn welcome(ui: &mut egui::Ui) {
     });
 }
 
+/// Draws the page with the macOS permissions.
+/// @param ui `&mut egui::Ui` - where to draw
 #[cfg(target_os = "macos")]
 fn permissions(ui: &mut egui::Ui) {
     use std::process::Command;
@@ -278,12 +333,11 @@ fn permissions(ui: &mut egui::Ui) {
         "macOS asks for both. Turn ScubaDive on in each list.",
     );
     let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_";
-    let screen = core_graphics::access::ScreenCaptureAccess;
     for (name, effect, allowed, list) in [
         (
             "Screen recording",
             "to see your screen",
-            screen.preflight(),
+            screen_permission(),
             "ScreenCapture",
         ),
         (
@@ -296,7 +350,7 @@ fn permissions(ui: &mut egui::Ui) {
         let note = if allowed { "Allowed" } else { effect };
         if row(ui, name, note, allowed, TALL).clicked() && !allowed {
             if list == "ScreenCapture" {
-                screen.request();
+                core_graphics::access::ScreenCaptureAccess.request();
             } else {
                 crate::stop::key_state();
             }
@@ -312,17 +366,20 @@ fn permissions(ui: &mut egui::Ui) {
 }
 
 /// Tells whether the system lets this app see the screen and act.
-pub fn allowed() -> bool {
-    #[cfg(target_os = "macos")]
-    let sees = core_graphics::access::ScreenCaptureAccess.preflight();
-    #[cfg(not(target_os = "macos"))]
-    let sees = true;
-    sees && trusted()
+/// @return `bool` - true if it does
+pub(crate) fn allowed() -> bool {
+    screen_permission() && trusted()
 }
 
+/// Draws the page with the macOS permissions.
+/// @param _ `&mut egui::Ui` - not used here
 #[cfg(not(target_os = "macos"))]
 fn permissions(_: &mut egui::Ui) {}
 
+/// Draws the title of a page.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param text `&str` - the title
+/// @param note `&str` - a line below it
 fn title(ui: &mut egui::Ui, text: &str, note: &str) {
     ui.add_space(18.0);
     ui.label(RichText::new(text).size(27.0));
@@ -330,7 +387,13 @@ fn title(ui: &mut egui::Ui, text: &str, note: &str) {
     ui.add_space(12.0);
 }
 
-/// Draws a choice; the chosen one is light.
+/// Draws a choice.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param name `&str` - text on the left
+/// @param note `&str` - text on the right
+/// @param chosen `bool` - draw it light
+/// @param height `f32` - height in points
+/// @return `egui::Response` - the response to clicks
 fn row(ui: &mut egui::Ui, name: &str, note: &str, chosen: bool, height: f32) -> egui::Response {
     let (area, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
@@ -351,6 +414,11 @@ fn row(ui: &mut egui::Ui, name: &str, note: &str, chosen: bool, height: f32) -> 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Draws a text input.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param text `&mut String` - its content, updated
+/// @param hint `&str` - text while it is empty
+/// @param secret `bool` - hide the content
 fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, secret: bool) {
     let edit = egui::TextEdit::singleline(text)
         .hint_text(RichText::new(hint).color(PALE))
@@ -359,6 +427,9 @@ fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, secret: bool) {
     ui.add(edit.desired_width(f32::INFINITY));
 }
 
+/// Draws which page this is.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param step `usize` - the page
 fn dots(ui: &mut egui::Ui, step: usize) {
     let size = vec2(4.0 * 14.0, 8.0);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());

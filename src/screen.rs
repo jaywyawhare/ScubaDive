@@ -1,18 +1,21 @@
 use crate::action::{Coordinates, Point};
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Detail {
-    /// Safe for every supported model and cheaper.
+    #[value(help = "Safe for every supported model and cheaper")]
     Standard,
     #[value(skip)]
     Frame,
-    /// Sharper, for models that accept large images.
+    #[value(help = "Sharper, for models that accept large images")]
     High,
 }
 
 impl Detail {
+    /// Returns the size that services accept.
+    /// @return `(u32, u32)` - longest edge and most tiles
     fn limits(self) -> (u32, u32) {
         match self {
             Detail::Standard => (1568, 1568),
@@ -22,7 +25,7 @@ impl Detail {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Area {
     pub x: f64,
     pub y: f64,
@@ -31,11 +34,16 @@ pub struct Area {
 }
 
 impl Area {
+    /// Tells whether a point is inside.
+    /// @param p `Point` - the point
+    /// @return `bool` - true if it is
     pub fn contains(&self, p: Point) -> bool {
         (self.x..self.x + self.width).contains(&p.x)
             && (self.y..self.y + self.height).contains(&p.y)
     }
 
+    /// Returns the surface.
+    /// @return `f64` - width times height
     pub fn size(&self) -> f64 {
         self.width * self.height
     }
@@ -48,6 +56,11 @@ pub struct Shot {
 }
 
 impl Shot {
+    /// Shrinks a capture to the size for the model.
+    /// @param raw `RgbaImage` - the pixels
+    /// @param area `Area` - what it shows, in OS coordinates
+    /// @param detail `Detail` - size to keep to
+    /// @return `Result<Self>` - the screenshot
     pub fn new(raw: RgbaImage, area: Area, detail: Detail) -> Result<Self> {
         ensure!(raw.width() > 0 && raw.height() > 0, "empty screenshot");
         let (w, h) = fit(raw.width(), raw.height(), detail);
@@ -63,10 +76,42 @@ impl Shot {
         })
     }
 
+    /// Returns the size of the image.
+    /// @return `(u32, u32)` - width and height in pixels
     pub fn size(&self) -> (u32, u32) {
         self.image.dimensions()
     }
 
+    /// Covers areas with black.
+    /// @param areas `&[Area]` - OS coordinates
+    /// @return `Shot` - a copy without them
+    pub fn hidden(&self, areas: &[Area]) -> Shot {
+        let mut shot = self.clone();
+        let (w, h) = self.size();
+        for area in areas {
+            let from = self.from_desktop(Point {
+                x: area.x,
+                y: area.y,
+            });
+            let to = self.from_desktop(Point {
+                x: area.x + area.width,
+                y: area.y + area.height,
+            });
+            let span = |a: f64, b: f64, most: u32| {
+                a.floor().clamp(0.0, f64::from(most)) as u32
+                    ..b.ceil().clamp(0.0, f64::from(most)) as u32
+            };
+            for y in span(from.y, to.y, h) {
+                for x in span(from.x, to.x, w) {
+                    shot.image.put_pixel(x, y, image::Rgb([0, 0, 0]));
+                }
+            }
+        }
+        shot
+    }
+
+    /// Encodes the image.
+    /// @return `Result<Vec<u8>>` - the JPEG file
     pub fn jpeg(&self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         JpegEncoder::new_with_quality(&mut out, 85)
@@ -76,6 +121,9 @@ impl Shot {
     }
 
     /// Converts model coordinates to image pixels and rejects points outside.
+    /// @param p `Point` - the model's position
+    /// @param coordinates `Coordinates` - how the model gives positions
+    /// @return `Result<Point>` - image pixels
     pub fn to_image(&self, p: Point, coordinates: Coordinates) -> Result<Point> {
         let (w, h) = self.size();
         let (w, h) = (f64::from(w), f64::from(h));
@@ -99,6 +147,8 @@ impl Shot {
     }
 
     /// Converts image pixels to OS coordinates.
+    /// @param p `Point` - image pixels
+    /// @return `Point` - OS coordinates
     pub fn to_desktop(&self, p: Point) -> Point {
         let (w, h) = self.size();
         Point {
@@ -108,6 +158,8 @@ impl Shot {
     }
 
     /// Reverses `to_desktop`.
+    /// @param p `Point` - OS coordinates
+    /// @return `Point` - image pixels
     pub fn from_desktop(&self, p: Point) -> Point {
         let (w, h) = self.size();
         Point {
@@ -117,6 +169,9 @@ impl Shot {
     }
 
     /// Reverses `to_image`.
+    /// @param p `Point` - image pixels
+    /// @param coordinates `Coordinates` - how the model gives positions
+    /// @return `Point` - the model's position
     pub fn to_model(&self, p: Point, coordinates: Coordinates) -> Point {
         let (w, h) = self.size();
         match coordinates {
@@ -128,14 +183,9 @@ impl Shot {
         }
     }
 
-    /// Returns the color at an image position.
-    pub fn pixel(&self, p: Point) -> [u8; 3] {
-        let (w, h) = self.size();
-        let x = (p.x.max(0.0) as u32).min(w - 1);
-        self.image.get_pixel(x, (p.y.max(0.0) as u32).min(h - 1)).0
-    }
-
     /// Compares blocks, ignoring noise and a blinking cursor.
+    /// @param other `&Shot` - screenshot to compare
+    /// @return `bool` - true if nothing changed
     pub fn same(&self, other: &Shot) -> bool {
         const BLOCK: usize = 16;
         const MAX_MEAN_DIFFERENCE: u32 = 12;
@@ -167,6 +217,9 @@ impl Shot {
     }
 
     /// Compares the pixels around `p`.
+    /// @param other `&Shot` - screenshot to compare
+    /// @param p `Point` - image pixels
+    /// @return `bool` - true if nothing changed there
     pub fn same_around(&self, other: &Shot, p: Point) -> bool {
         const RADIUS: i64 = 20;
         const MAX_MEAN_DIFFERENCE: f64 = 20.0;
@@ -191,6 +244,10 @@ impl Shot {
 }
 
 /// Finds the largest size of the same shape that services will not resize.
+/// @param width `u32` - width in pixels
+/// @param height `u32` - height in pixels
+/// @param detail `Detail` - size to keep to
+/// @return `(u32, u32)` - width and height
 fn fit(width: u32, height: u32, detail: Detail) -> (u32, u32) {
     let (edge, tiles) = detail.limits();
     let fits = |w: u32, h: u32| {
@@ -219,6 +276,12 @@ mod tests {
     use super::*;
     use image::Rgba;
 
+    /// Builds a plain screenshot.
+    /// @param w `u32` - width in pixels
+    /// @param h `u32` - height in pixels
+    /// @param color `u8` - its brightness
+    /// @param area `Area` - what it shows
+    /// @return `Shot` - the screenshot
     fn shot(w: u32, h: u32, color: u8, area: Area) -> Shot {
         let raw = RgbaImage::from_pixel(w, h, Rgba([color, color, color, 255]));
         Shot::new(raw, area, Detail::Standard).unwrap()
@@ -230,6 +293,22 @@ mod tests {
         width: 1512.0,
         height: 982.0,
     };
+
+    #[test]
+    fn hidden_areas_are_black_and_the_rest_is_kept() {
+        let s = shot(756, 491, 200, AREA);
+        let field = Area {
+            x: AREA.x + 100.0,
+            y: AREA.y + 50.0,
+            width: 200.0,
+            height: 30.0,
+        };
+        let hidden = s.hidden(&[field]);
+        assert_eq!(hidden.image.get_pixel(75, 30).0, [0, 0, 0]);
+        assert_eq!(hidden.image.get_pixel(149, 39).0, [0, 0, 0]);
+        assert_eq!(hidden.image.get_pixel(151, 30).0, [200, 200, 200]);
+        assert_eq!(s.image.get_pixel(75, 30).0, [200, 200, 200]);
+    }
 
     #[test]
     fn fit_respects_limits_and_shape() {

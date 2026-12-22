@@ -1,5 +1,4 @@
 #!/bin/sh
-# Usage: macos.sh BINARY FOLDER
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)
@@ -28,7 +27,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>To hear a task while you hold the key.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>To turn what you say into a task, on this Mac.</string>
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+identity=${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning |
+  sed -nE 's/.*"((Developer ID Application|Apple Development).*)"/\1/p' | head -n 1)}
+if [ -z "$identity" ]; then
+  echo "No signing certificate: macOS will ask for permissions again after each build." >&2
+  identity=-
+fi
+codesign --force --sign "$identity" "$app"

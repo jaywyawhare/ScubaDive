@@ -1,4 +1,4 @@
-use crate::screen::Shot;
+use crate::screen::{Area, Shot};
 use anyhow::Result;
 use std::{
     sync::{
@@ -29,6 +29,9 @@ struct Film {
 }
 
 impl Film {
+    /// Keeps a frame if something changed.
+    /// @param shot `Shot` - the frame
+    /// @param at `Instant` - when it was taken
     fn add(&mut self, shot: Shot, at: Instant) {
         if self.last.as_ref().is_some_and(|last| last.same(&shot)) {
             return;
@@ -49,8 +52,11 @@ impl Film {
         self.last = Some(shot);
     }
 
-    /// Empties the film into at most `max` evenly spread frames.
-    fn take(&mut self, max: usize) -> Result<Vec<Frame>> {
+    /// Empties the film into evenly spread frames.
+    /// @param max `usize` - most frames
+    /// @param hide `&[Area]` - areas to black out, in OS coordinates
+    /// @return `Result<Vec<Frame>>` - the frames
+    fn take(&mut self, max: usize, hide: &[Area]) -> Result<Vec<Frame>> {
         let kept = std::mem::take(&mut self.kept);
         let n = kept.len().min(max);
         (0..n)
@@ -58,7 +64,7 @@ impl Film {
                 let k = &kept[(i + 1) * kept.len() / n - 1];
                 Ok(Frame {
                     age: k.at.elapsed(),
-                    jpeg: k.shot.jpeg()?,
+                    jpeg: k.shot.hidden(hide).jpeg()?,
                 })
             })
             .collect()
@@ -72,7 +78,10 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Calls `open` and records on a new thread.
+    /// Records on a new thread.
+    /// @param fps `u32` - frames per second
+    /// @param open `impl FnOnce() -> Result<C> + Send + 'static` - opens the camera there
+    /// @return `Self` - the recorder
     pub fn start<C>(fps: u32, open: impl FnOnce() -> Result<C> + Send + 'static) -> Self
     where
         C: FnMut() -> Result<Shot>,
@@ -89,7 +98,9 @@ impl Recorder {
             while !ended.load(Ordering::SeqCst) {
                 let start = Instant::now();
                 if let Ok(shot) = capture() {
-                    let mut film = theirs.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut film = theirs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     film.add(shot, start);
                 }
                 thread::sleep(period.saturating_sub(start.elapsed()));
@@ -102,11 +113,15 @@ impl Recorder {
         }
     }
 
-    pub fn take(&self, max: usize) -> Result<Vec<Frame>> {
+    /// Returns what changed since the last call.
+    /// @param max `usize` - most frames
+    /// @param hide `&[Area]` - areas to black out, in OS coordinates
+    /// @return `Result<Vec<Frame>>` - the frames
+    pub fn take(&self, max: usize, hide: &[Area]) -> Result<Vec<Frame>> {
         self.film
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take(max)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(max, hide)
     }
 }
 
@@ -125,6 +140,9 @@ mod tests {
     use crate::screen::{Area, Detail};
     use image::{Rgba, RgbaImage};
 
+    /// Builds a plain frame.
+    /// @param color `u8` - its brightness
+    /// @return `Shot` - the frame
     fn shot(color: u8) -> Shot {
         let raw = RgbaImage::from_pixel(64, 48, Rgba([color, color, color, 255]));
         let area = Area {
@@ -144,12 +162,15 @@ mod tests {
             film.add(shot(color), now);
         }
         assert_eq!(film.kept.len(), 4);
-        assert_eq!(film.take(2).unwrap().len(), 2);
-        assert!(film.take(2).unwrap().is_empty(), "frames are sent once");
+        assert_eq!(film.take(2, &[]).unwrap().len(), 2);
+        assert!(
+            film.take(2, &[]).unwrap().is_empty(),
+            "frames are sent once"
+        );
         film.add(shot(200), now);
-        assert!(film.take(2).unwrap().is_empty(), "still no change");
+        assert!(film.take(2, &[]).unwrap().is_empty(), "still no change");
         film.add(shot(0), now);
-        assert!(film.take(0).unwrap().is_empty());
+        assert!(film.take(0, &[]).unwrap().is_empty());
     }
 
     #[test]
@@ -171,6 +192,6 @@ mod tests {
             })
         });
         thread::sleep(Duration::from_millis(100));
-        assert!(!recorder.take(4).unwrap().is_empty());
+        assert!(!recorder.take(4, &[]).unwrap().is_empty());
     }
 }

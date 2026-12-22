@@ -15,6 +15,8 @@ pub mod overlay;
 pub mod pipe;
 pub mod policy;
 pub mod provider;
+#[cfg(target_os = "macos")]
+mod recognizer;
 pub mod review;
 pub mod screen;
 pub mod speech;

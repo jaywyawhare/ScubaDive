@@ -6,22 +6,41 @@ use anyhow::{Context, Result};
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 
 #[derive(Debug, Clone, Copy)]
-pub enum AnyKey {
+pub(super) enum AnyKey {
     Modifier(Modifier),
     Main(MainKey),
 }
 
-pub trait Input {
+pub(super) trait Input {
+    /// Moves the pointer.
+    /// @param p `Point` - OS coordinates
+    /// @return `Result<()>` - an error if it was not sent
     fn move_to(&mut self, p: Point) -> Result<()>;
+    /// Presses or releases a mouse button.
+    /// @param button `MouseButton` - the button
+    /// @param down `bool` - press or release
+    /// @return `Result<()>` - an error if it was not sent
     fn button(&mut self, button: MouseButton, down: bool) -> Result<()>;
+    /// Turns the wheel.
+    /// @param dx `i32` - notches to the right
+    /// @param dy `i32` - notches down
+    /// @return `Result<()>` - an error if it was not sent
     fn scroll(&mut self, dx: i32, dy: i32) -> Result<()>;
+    /// Presses or releases a key.
+    /// @param key `AnyKey` - the key
+    /// @param down `bool` - press or release
+    /// @return `Result<()>` - an error if it was not sent
     fn key(&mut self, key: AnyKey, down: bool) -> Result<()>;
+    /// Types a text.
+    /// @param text `&str` - the text
+    /// @return `Result<()>` - an error if it was not sent
     fn text(&mut self, text: &str) -> Result<()>;
-    /// Returns `None` where the OS does not tell.
+    /// Returns the place of the pointer.
+    /// @return `Result<Option<Point>>` - OS coordinates, or none if the OS does not tell
     fn location(&mut self) -> Result<Option<Point>>;
 }
 
-pub struct EnigoInput {
+pub(super) struct EnigoInput {
     enigo: Enigo,
     scale: f64,
     notch: i32,
@@ -29,7 +48,10 @@ pub struct EnigoInput {
 }
 
 impl EnigoInput {
-    pub fn new(prompt: bool) -> Result<Self> {
+    /// Connects to the mouse and keyboard.
+    /// @param prompt `bool` - may open the permission dialog
+    /// @return `Result<Self>` - the input
+    pub(super) fn new(prompt: bool) -> Result<Self> {
         let settings = Settings {
             open_prompt_to_get_permissions: prompt && !trusted() && may_ask(),
             ..Settings::default()
@@ -46,9 +68,11 @@ impl EnigoInput {
         })
     }
 
-    /// Opens a virtual pointer; `width` is the only monitor's, in logical coordinates.
+    /// Opens a virtual pointer.
+    /// @param width `f64` - width of the only monitor, in logical coordinates
+    /// @return `Result<Self>` - the input
     #[cfg(target_os = "linux")]
-    pub fn wayland(width: f64) -> Result<Self> {
+    pub(super) fn wayland(width: f64) -> Result<Self> {
         const NO_XWAYLAND: &str = "none";
         let settings = Settings {
             x11_display: Some(NO_XWAYLAND.into()),
@@ -66,6 +90,9 @@ impl EnigoInput {
     }
 }
 
+/// Converts press or release for enigo.
+/// @param down `bool` - press or release
+/// @return `Direction` - enigo's value
 fn direction(down: bool) -> Direction {
     if down {
         Direction::Press
@@ -119,6 +146,9 @@ impl Input for EnigoInput {
     }
 }
 
+/// Converts a key for enigo.
+/// @param key `AnyKey` - the key
+/// @return `Key` - enigo's key
 fn enigo_key(key: AnyKey) -> Key {
     const FUNCTION: [Key; 12] = [
         Key::F1,
@@ -161,14 +191,16 @@ fn enigo_key(key: AnyKey) -> Key {
 }
 
 #[cfg(target_os = "linux")]
-pub struct KernelInput {
+pub(super) struct KernelInput {
     sim: xa11y::InputSim,
     at: Point,
 }
 
 #[cfg(target_os = "linux")]
 impl KernelInput {
-    pub fn new() -> Result<Self> {
+    /// Opens a virtual device in the kernel.
+    /// @return `Result<Self>` - the input
+    pub(super) fn new() -> Result<Self> {
         Ok(Self {
             sim: xa11y::input_sim()?,
             at: Point { x: 0.0, y: 0.0 },
@@ -176,6 +208,9 @@ impl KernelInput {
     }
 }
 
+/// Converts a position for the kernel device.
+/// @param p `Point` - OS coordinates
+/// @return `Result<xa11y::input::Point>` - the device's position
 #[cfg(target_os = "linux")]
 fn kernel_point(p: Point) -> Result<xa11y::input::Point> {
     Ok(xa11y::input::Point::try_from_f64(p.x, p.y)?)

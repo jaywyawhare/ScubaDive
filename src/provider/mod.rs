@@ -26,23 +26,22 @@ const MAX_REQUEST_BYTES: usize = 28_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 pub enum Service {
-    /// Your Claude Code, through the signed-in `claude` command.
+    #[value(help = "Your Claude Code, through the signed-in `claude` command")]
     ClaudeCode,
-    /// Your Codex, through the signed-in `codex` command.
+    #[value(help = "Your Codex, through the signed-in `codex` command")]
     Codex,
-    /// The Claude API.
+    #[value(help = "The Claude API")]
     Anthropic,
     Openai,
     Gemini,
     Openrouter,
     Ollama,
-    /// A short show without a model; nothing is clicked.
+    #[value(help = "A short show without a model; nothing is clicked")]
     Demo,
-    /// Any other OpenAI-compatible server. Key: SCUBADIVE_API_KEY.
+    #[value(help = "Any other OpenAI-compatible server. Key: SCUBADIVE_API_KEY")]
     Custom,
 }
 
-/// A coding agent that people already have and are signed in to.
 struct Harness {
     command: &'static str,
     status: &'static [&'static str],
@@ -52,6 +51,8 @@ struct Harness {
 impl Service {
     pub const HARNESSES: [Self; 2] = [Self::ClaudeCode, Self::Codex];
 
+    /// Returns how to run a coding agent.
+    /// @return `Option<Harness>` - its commands, or none for other services
     fn harness(self) -> Option<Harness> {
         match self {
             Self::ClaudeCode => Some(Harness {
@@ -69,12 +70,14 @@ impl Service {
     }
 
     /// Returns the first coding agent on this computer, or else the Claude API.
+    /// @return `Self` - the service
     pub fn detect() -> Self {
         let mut found = Self::HARNESSES.into_iter().filter(|s| s.command().is_ok());
         found.next().unwrap_or(Self::Anthropic)
     }
 
     /// Finds the command of a coding agent.
+    /// @return `Result<Command>` - the command
     pub fn command(self) -> Result<Command> {
         let name = self
             .harness()
@@ -92,6 +95,7 @@ impl Service {
     }
 
     /// Checks that a coding agent is installed and signed in.
+    /// @return `Result<()>` - an error that says what to do
     pub fn check(self) -> Result<()> {
         let harness = self.harness().context("this provider has no command")?;
         let status = self
@@ -106,6 +110,7 @@ impl Service {
     }
 
     /// Returns the default address and the key variable.
+    /// @return `(Option<&'static str>, Option<&'static str>)` - both, where they exist
     pub fn preset(self) -> (Option<&'static str>, Option<&'static str>) {
         match self {
             Self::Anthropic => (Some(DEFAULT_URL), Some("ANTHROPIC_API_KEY")),
@@ -124,6 +129,8 @@ impl Service {
         }
     }
 
+    /// Returns the name to show.
+    /// @return `&'static str` - the name
     pub fn label(self) -> &'static str {
         match self {
             Self::ClaudeCode => "Claude Code",
@@ -161,7 +168,6 @@ pub struct Turn {
     pub end: End,
 }
 
-/// Part of a reply, as soon as it is complete.
 #[derive(Debug, Clone)]
 pub enum Piece {
     Text(String),
@@ -170,7 +176,8 @@ pub enum Piece {
 }
 
 impl Turn {
-    /// Splits a whole reply; one that did not complete has no usable calls.
+    /// Splits a whole reply, without the calls of an incomplete one.
+    /// @return `VecDeque<Piece>` - the pieces
     pub fn into_pieces(self) -> VecDeque<Piece> {
         let calls = match self.end {
             End::Complete => self.calls,
@@ -191,6 +198,8 @@ pub struct CallResult {
 }
 
 impl CallResult {
+    /// Returns the result as text for the model.
+    /// @return `String` - the text
     fn said(&self) -> String {
         let status = if self.failed { "Error: " } else { "" };
         format!("{status}{}", self.text)
@@ -210,6 +219,8 @@ enum Part<'a> {
 }
 
 impl View {
+    /// Returns the texts and images in order.
+    /// @return `Vec<Part<'_>>` - the parts
     fn parts(&self) -> Vec<Part<'_>> {
         let mut parts = Vec::new();
         for f in &self.frames {
@@ -224,13 +235,20 @@ impl View {
 }
 
 pub trait Provider {
-    /// Adds the first message, with the task in its caption.
+    /// Adds the first message.
+    /// @param view `&View` - the screen, with the task in its caption
     fn start(&mut self, view: &View);
     /// Answers every call of the last turn and shows the new state.
+    /// @param results `&[CallResult]` - one for each call
+    /// @param view `&View` - the new screen
     fn results(&mut self, results: &[CallResult], view: &View);
     /// Returns the next part of the model's reply, asking for one if needed.
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<Piece>` - the part
     fn next(&mut self, stop: &Stop) -> Result<Piece>;
     /// Returns a whole reply.
+    /// @param stop `&Stop` - ends the wait early
+    /// @return `Result<Turn>` - the reply
     fn turn(&mut self, stop: &Stop) -> Result<Turn> {
         let (mut text, mut calls) = (String::new(), vec![]);
         loop {
@@ -243,14 +261,23 @@ pub trait Provider {
     }
 }
 
+/// Reads a JSON text.
+/// @param value `&Value` - the value
+/// @return `String` - the text, empty for anything else
 fn string(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
+/// Encodes an image.
+/// @param jpeg `&[u8]` - the image
+/// @return `String` - the text
 pub fn base64(jpeg: &[u8]) -> String {
     BASE64_STANDARD.encode(jpeg)
 }
 
+/// Refuses a request that is too large.
+/// @param body `&Value` - the request
+/// @return `Result<()>` - an error if it is
 fn check_size(body: &Value) -> Result<()> {
     let size = serde_json::to_string(body)?.len();
     ensure!(

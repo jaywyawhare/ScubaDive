@@ -17,13 +17,21 @@ const INSTRUCTIONS: &str = "Controls this computer's screen, mouse and keyboard.
     payment details.";
 
 /// Lists the tools for a client that is itself the model.
-pub fn tools(elements: bool) -> Vec<Tool> {
-    let mut tools = action::tools(elements, false);
+/// @param elements `bool` - offer click_element
+/// @param draw `bool` - offer draw
+/// @return `Vec<Tool>` - the tools
+pub fn tools(elements: bool, draw: bool) -> Vec<Tool> {
+    let mut tools = action::tools(elements, draw);
     tools.retain(|t| !matches!(t.name, "ask_user" | "finish"));
     tools
 }
 
 /// Answers requests, one per line, until the input ends.
+/// @param agent `&mut Agent` - performs the calls
+/// @param tools `&[Tool]` - tools on offer
+/// @param input `impl BufRead` - where requests come from
+/// @param output `impl Write` - where replies go
+/// @return `Result<()>` - an error if a pipe broke
 pub fn serve(
     agent: &mut Agent,
     tools: &[Tool],
@@ -50,6 +58,12 @@ pub fn serve(
     Ok(())
 }
 
+/// Answers one request.
+/// @param agent `&mut Agent` - performs the calls
+/// @param tools `&[Tool]` - tools on offer
+/// @param seen `&mut Option<Seen>` - what the client saw, updated
+/// @param request `&Value` - the request
+/// @return `Result<Value, Value>` - the result, or a JSON-RPC error
 fn answer(
     agent: &mut Agent,
     tools: &[Tool],
@@ -100,6 +114,12 @@ fn answer(
     Ok(result)
 }
 
+/// Runs a tool.
+/// @param agent `&mut Agent` - performs the call
+/// @param seen `&mut Option<Seen>` - what the client saw, updated
+/// @param name `&str` - tool name
+/// @param input `&Value` - tool arguments
+/// @return `Value` - the result for the client
 fn call(agent: &mut Agent, seen: &mut Option<Seen>, name: &str, input: &Value) -> Value {
     let call = Call {
         id: String::new(),
