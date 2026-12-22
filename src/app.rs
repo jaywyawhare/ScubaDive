@@ -7,6 +7,7 @@ use crate::{
     overlay::{
         ACCENT, OUT_OF_SIGHT, PANEL, SHADOW, TOP, TRANSPARENT, Voice, Wave, backdrop, show, window,
     },
+    phone::{Phone, View},
     pipe::{Said, Told},
     provider::Service,
     stop::Stop,
@@ -15,6 +16,7 @@ use anyhow::{Context, Result};
 use clap::ValueEnum;
 use eframe::egui::{self, Align, Color32, Layout, RichText, ViewportCommand, vec2};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -120,6 +122,9 @@ enum Event {
     Tapped,
     Voice(Option<Voice>),
     Heard(String),
+    Pair,
+    Paired(Result<Phone, String>),
+    Phone(Said),
     #[cfg(not(target_os = "linux"))]
     SetUp,
     #[cfg(not(target_os = "linux"))]
@@ -240,6 +245,7 @@ enum Mode {
         text: String,
         since: Instant,
     },
+    Pair(Option<String>),
 }
 
 struct Bar {
@@ -258,6 +264,8 @@ struct Bar {
     started: Instant,
     before: Option<front::App>,
     listening: Stop,
+    phone: Option<Phone>,
+    view: View,
     size: egui::Vec2,
     events: Events,
     inbox: Receiver<Event>,
@@ -266,10 +274,17 @@ struct Bar {
 }
 
 /// Runs setup once, then a bar that stays out of sight until it is needed.
+/// @param phone `bool` - share the bar with the user's phone at once
 /// @return `Result<()>` - an error if the window did not open
-pub fn run() -> Result<()> {
+pub fn run(phone: bool) -> Result<()> {
     let viewport = window(vec2(1.0, 1.0)).with_override_redirect(false);
-    show(viewport, Bar::new)
+    show(viewport, move |ctx| {
+        let bar = Bar::new(ctx);
+        if phone {
+            bar.events.send(Event::Pair);
+        }
+        bar
+    })
 }
 
 impl Bar {
@@ -307,6 +322,8 @@ impl Bar {
             started: Instant::now(),
             before: None,
             listening: Stop::default(),
+            phone: None,
+            view: View::default(),
             size: vec2(1.0, 1.0),
             #[cfg(not(target_os = "linux"))]
             _tray: tray(&events)
@@ -432,6 +449,59 @@ impl Bar {
         }
     }
 
+    /// Shares the bar with the phone, or shows the code again.
+    fn pair(&mut self) {
+        if let Some(phone) = &self.phone {
+            self.mode = Mode::Pair(Some(phone.url.clone()));
+            return;
+        }
+        self.mode = Mode::Pair(None);
+        let (view, events) = (self.view.clone(), self.events.clone());
+        thread::spawn(move || {
+            let answers = events.clone();
+            let phone = Phone::start(view, move |said| answers.send(Event::Phone(said)));
+            events.send(Event::Paired(phone.map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// Does what the phone says, as if it came from the bar.
+    /// @param said `Said` - the phone's answer
+    fn obey(&mut self, said: Said) {
+        match (said, &self.mode) {
+            (Said::Text(text), Mode::Question(_)) => self.decide(&Said::Text(clean(&text, 4000))),
+            (Said::Text(text), _) => {
+                self.input = text;
+                self.submit();
+            }
+            (said @ (Said::Allow | Said::Deny), Mode::Approve { .. }) => self.decide(&said),
+            (Said::Stop, _) => {
+                if let Some(task) = &mut self.task {
+                    task.say(&Said::Stop);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Describes the bar for the phone.
+    /// @return `serde_json::Value` - what the phone shows
+    fn snapshot(&self) -> serde_json::Value {
+        let mut view = json!({"running": self.task.is_some(), "status": self.status});
+        match &self.mode {
+            Mode::Approve {
+                action,
+                why,
+                reason,
+            } => view["approve"] = json!({"action": action, "why": why, "reason": reason}),
+            Mode::Question(question) => view["question"] = json!(question),
+            Mode::Result { success, text, .. } => {
+                view["result"] = json!({"success": success, "text": text});
+            }
+            _ => {}
+        }
+        view
+    }
+
     /// Answers the running task.
     /// @param said `&Said` - the answer
     fn decide(&mut self, said: &Said) {
@@ -499,6 +569,13 @@ impl Bar {
                 _ => self.ask(),
             },
             Event::Voice(voice) => self.voice = voice,
+            Event::Pair => self.pair(),
+            Event::Paired(Ok(phone)) => {
+                self.mode = Mode::Pair(Some(phone.url.clone()));
+                self.phone = Some(phone);
+            }
+            Event::Paired(Err(why)) => self.finish(false, why),
+            Event::Phone(said) => self.obey(said),
             Event::Heard(text) => {
                 self.input = text;
                 match (&self.mode, self.settings.approval) {
@@ -550,6 +627,7 @@ impl Bar {
                 why,
                 reason,
             } => self.approval(ui, &action, &why, &reason),
+            Mode::Pair(url) => self.pairing(ui, url.as_deref()),
             Mode::Question(question) => {
                 ui.set_width(440.0);
                 ui.horizontal(|ui| {
@@ -711,6 +789,44 @@ impl Bar {
         });
     }
 
+    /// Draws the code that opens the bar on the phone.
+    /// @param ui `&mut egui::Ui` - where to draw
+    /// @param url `Option<&str>` - the link, or none while it is made
+    fn pairing(&mut self, ui: &mut egui::Ui, url: Option<&str>) {
+        ui.set_width(300.0);
+        ui.horizontal(|ui| {
+            helmet(ui, 26.0);
+            let title = match url {
+                Some(_) => "Scan with your phone",
+                None => "Sharing through Tailscale",
+            };
+            ui.label(RichText::new(title).size(15.0));
+            if url.is_none() {
+                pulse(ui);
+            }
+        });
+        if let Some(url) = url {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| qr(ui, url));
+            ui.add_space(6.0);
+            let note = "Your phone needs Tailscale, signed in as you. Anyone with this code \
+                        and your account can use this computer.";
+            ui.add(egui::Label::new(RichText::new(note).size(12.5).color(GREY)).wrap());
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Stop sharing").clicked() {
+                self.phone = None;
+                self.rest();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Done").clicked() {
+                    self.rest();
+                }
+            });
+        });
+    }
+
     /// Draws the state of voice input.
     /// @param ui `&mut egui::Ui` - where to draw
     /// @param voice `&Voice` - what to show
@@ -741,6 +857,9 @@ impl eframe::App for Bar {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         while let Ok(event) = self.inbox.try_recv() {
             self.handle(event, ctx);
+        }
+        if let (Some(_), Ok(mut view)) = (&self.phone, self.view.lock()) {
+            *view = self.snapshot();
         }
     }
 
@@ -821,6 +940,27 @@ impl eframe::App for Bar {
 pub(crate) fn helmet(ui: &mut egui::Ui, size: f32) {
     let icon = egui::Image::from_bytes("bytes://icon.png", ICON);
     ui.add(icon.fit_to_exact_size(vec2(size, size)));
+}
+
+/// Draws a QR code.
+/// @param ui `&mut egui::Ui` - where to draw
+/// @param text `&str` - what it holds
+fn qr(ui: &mut egui::Ui, text: &str) {
+    let Ok(code) = qrcode::QrCode::new(text) else {
+        return;
+    };
+    let (width, cell, quiet) = (code.width(), 4.0, 3);
+    let side = (width + 2 * quiet) as f32 * cell;
+    let (area, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+    ui.painter().rect_filled(area, 8, Color32::WHITE);
+    for (i, color) in code.to_colors().into_iter().enumerate() {
+        if color == qrcode::Color::Dark {
+            let (x, y) = ((i % width + quiet) as f32, (i / width + quiet) as f32);
+            let at = area.min + vec2(x, y) * cell;
+            let square = egui::Rect::from_min_size(at, vec2(cell, cell));
+            ui.painter().rect_filled(square, 0, Color32::BLACK);
+        }
+    }
 }
 
 /// Shows that something is happening.
@@ -978,16 +1118,23 @@ fn tray(events: &Events) -> Result<tray_icon::TrayIcon> {
         Icon, TrayIconBuilder,
         menu::{Menu, MenuEvent, MenuItem},
     };
-    let (ask, setup, quit) = (
+    let (ask, phone, setup, quit) = (
         MenuItem::new("New task", true, None),
+        MenuItem::new("Use from phone", true, None),
         MenuItem::new("Set up again", true, None),
         MenuItem::new("Quit", true, None),
     );
-    let menu = Menu::with_items(&[&ask, &setup, &quit])?;
-    let (events, ask, setup) = (events.clone(), ask.into_id(), setup.into_id());
+    let menu = Menu::with_items(&[&ask, &phone, &setup, &quit])?;
+    let (events, ask, phone, setup) = (
+        events.clone(),
+        ask.into_id(),
+        phone.into_id(),
+        setup.into_id(),
+    );
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         events.send(match event.id {
             id if id == ask => Event::Tapped,
+            id if id == phone => Event::Pair,
             id if id == setup => Event::SetUp,
             _ => Event::Quit,
         });

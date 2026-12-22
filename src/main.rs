@@ -42,7 +42,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     #[command(about = "Open the bar at the top of the screen. The same as no command")]
-    App,
+    App {
+        #[arg(help = "Use it from your phone too, through Tailscale", long)]
+        phone: bool,
+    },
     #[command(about = "Give the model a task")]
     Run(Box<Run>),
     #[command(about = "Let Claude Code, Codex or another MCP client use this computer")]
@@ -610,9 +613,11 @@ fn run(mut run: Run) -> Result<bool> {
     let awake = desktop::stay_awake().inspect_err(|e| eprintln!("{e:#}."));
     stop.sleep(Duration::from_secs(run.delay));
 
-    let video = run
-        .video
-        .map(|fps| Recorder::start(fps, move || desktop::camera(run.desk.monitor)));
+    let video = run.video.map(|fps| {
+        Recorder::start(fps, move || {
+            desktop::camera(run.desk.monitor, Detail::Frame)
+        })
+    });
     let connect_reviewer = || {
         let model = run.review_model.as_deref().or(run.model.as_deref());
         let system = review::system_prompt(coordinates);
@@ -835,13 +840,15 @@ fn find_homebrew() {
 /// Runs the command.
 /// @return `ExitCode` - failure if it did not succeed
 fn main() -> ExitCode {
-    let command = Cli::parse().command.unwrap_or(Command::App);
+    let command = Cli::parse()
+        .command
+        .unwrap_or(Command::App { phone: false });
     #[cfg(target_os = "macos")]
-    if let Command::App = command {
+    if let Command::App { .. } = command {
         find_homebrew();
     }
     let result = match command {
-        Command::App => app::run().map(|()| true),
+        Command::App { phone } => app::run(phone).map(|()| true),
         Command::Run(args) => run(*args),
         Command::Mcp { desk, approve } => serve(&desk, approve),
         Command::Key { service } => store_key(service),

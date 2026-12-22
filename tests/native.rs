@@ -76,3 +76,33 @@ fn overlay_appears_without_taking_focus_or_showing_in_screenshots() {
         "it outlived its parent"
     );
 }
+
+#[test]
+#[ignore = "shares a page on your tailnet for a moment"]
+fn the_phone_page_is_reached_through_tailscale() {
+    let view = std::sync::Arc::new(std::sync::Mutex::new(
+        serde_json::json!({"status": "ready"}),
+    ));
+    let phone = scubadive::phone::Phone::start(view, |_| {}).unwrap();
+    let (page, secret) = phone.url.split_once("/#").unwrap();
+    let get = |path: &str, secret: &str| {
+        let request =
+            ureq::get(format!("{page}{path}")).header("authorization", format!("Bearer {secret}"));
+        request
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    assert_eq!(get("/state", secret), 200);
+    assert_eq!(get("/state", "wrong"), 401);
+    drop(phone);
+    let status = std::process::Command::new("tailscale")
+        .args(["serve", "status"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&status.stdout).contains(":8443"));
+}

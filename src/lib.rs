@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod notes;
 mod onboarding;
 pub mod overlay;
+pub mod phone;
 pub mod pipe;
 pub mod policy;
 pub mod provider;

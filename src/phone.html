@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111113">
+<meta name="referrer" content="no-referrer">
+<title>ScubaDive</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  [hidden] { display: none !important; }
+  body { min-height: 100svh; display: flex; flex-direction: column; background: #111113; color: #fff; font: 400 16px/1.45 system-ui, -apple-system, sans-serif; -webkit-text-size-adjust: 100%; }
+  header { display: flex; align-items: center; gap: 10px; padding: max(14px, env(safe-area-inset-top)) 16px 12px; }
+  header b { font-weight: 600; }
+  #status { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #a0a0a0; font-size: 14px; }
+  #dot { width: 8px; height: 8px; border-radius: 50%; background: #555; }
+  #dot.on { background: #ff7a1a; animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  #screen { flex: 1; display: grid; place-items: center; padding: 0 8px; min-height: 0; }
+  #shot { width: 100%; max-height: 62svh; object-fit: contain; border-radius: 10px; background: #000; }
+  section { margin: 12px 12px 0; padding: 14px; border-radius: 16px; background: #1d1d21; }
+  #title { font-size: 17px; font-weight: 500; overflow-wrap: anywhere; }
+  #title.problem { color: #ff7a1a; }
+  #detail { margin-top: 4px; color: #a0a0a0; font-size: 14px; white-space: pre-line; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button { font: inherit; color: #fff; border: 0; border-radius: 12px; padding: 12px 16px; background: #2a2a30; }
+  #allow { flex: 1; background: #1c36e0; }
+  #deny { flex: 1; }
+  form { display: flex; gap: 8px; padding: 12px 12px max(12px, env(safe-area-inset-bottom)); }
+  input { flex: 1; min-width: 0; font: inherit; font-size: 17px; color: #fff; border: 0; border-radius: 12px; padding: 12px 14px; background: #1d1d21; }
+  input::placeholder { color: #8a8a90; }
+  #send { background: #1c36e0; }
+  #stop { background: transparent; border: 1px solid #3a3a40; }
+</style>
+<script src="phone.js" defer></script>
+</head>
+<body>
+<header><span id="dot"></span><b>ScubaDive</b><span id="status">Connecting</span></header>
+<div id="screen"><img id="shot" alt="Your computer's screen"></div>
+<section id="card" hidden>
+  <p id="title"></p>
+  <p id="detail"></p>
+  <div class="row" id="choices" hidden><button id="deny" type="button">Don’t</button><button id="allow" type="button">Allow</button></div>
+</section>
+<form id="form">
+  <input id="text" placeholder="What should I do?" enterkeyhint="send" autocomplete="off" aria-label="Task">
+  <button id="send">Send</button>
+  <button id="stop" type="button" hidden>Stop</button>
+</form>
+</body>
+</html>

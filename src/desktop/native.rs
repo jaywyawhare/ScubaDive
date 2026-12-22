@@ -426,12 +426,13 @@ fn pick_monitor(index: Option<usize>) -> Result<Monitor> {
 
 /// Returns a function that captures the monitor.
 /// @param monitor `Option<usize>` - its number, or none for the main one
+/// @param detail `Detail` - size of each capture
 /// @return `Result<impl FnMut() -> Result<Shot>>` - the function
-pub fn camera(monitor: Option<usize>) -> Result<impl FnMut() -> Result<Shot>> {
+pub fn camera(monitor: Option<usize>, detail: Detail) -> Result<impl FnMut() -> Result<Shot>> {
     prepare();
     let monitor = pick_monitor(monitor)?;
     let area = area(&monitor)?;
-    Ok(move || Shot::new(monitor.capture_image()?, area, Detail::Frame))
+    Ok(move || Shot::new(monitor.capture_image()?, area, detail))
 }
 
 /// Opens the best input device for this session.
