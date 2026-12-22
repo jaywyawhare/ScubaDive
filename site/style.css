@@ -22,6 +22,7 @@ button { cursor: pointer; }
 ul, ol { list-style: none; padding: 0; }
 fieldset { border: 0; padding: 0; min-width: 0; }
 code, pre, kbd { font-family: "Geist Mono", ui-monospace, monospace; }
+p code { overflow-wrap: anywhere; }
 :focus-visible { outline: 3px solid var(--signal); outline-offset: 3px; }
 h1, h2 { font-weight: 500; letter-spacing: -0.035em; text-wrap: balance; }
 h2 { font-size: clamp(36px, 4.6vw, 60px); line-height: 1.05; }

@@ -13,16 +13,38 @@ Run `scubadive doctor` to check your setup.
 | | |
 | --- | --- |
 | Tap Right Option | type a task, or talk to the running one |
-| Hold Right Option | say a task (needs a whisper.cpp model file) |
+| Hold Right Option | say a task, or tell the running one something |
 | Hold Escape | stop |
 
-On Windows and Linux the key is Right Control.
+On Windows and Linux the key is Right Control, and voice needs a whisper.cpp model file. On macOS voice
+uses the system's recognizer, on your Mac; turn on Dictation in Keyboard settings first.
+
+"Go to github.com", "open Notes", "scroll down" and similar run without a model. "Again" repeats the last
+task. It knows a few shortcuts for browsers, Finder, Settings, terminals and editors.
+
+On macOS, click **Whole screen** to switch to **Only** the app you were in. It then works there without
+your pointer, so you can keep working.
+
+The computer and its display stay awake while a task runs.
+
+## Phone
+
+Watch it work, give tasks and approve steps from your phone, from anywhere.
+
+1. Install [Tailscale](https://tailscale.com/download) on the computer and the phone, signed in to the same
+   account. Turn on HTTPS in its DNS settings.
+2. Choose **Use from phone** in the menu bar icon, or run `scubadive app --phone`.
+3. Scan the code with the phone's camera.
+
+The phone shows your screen and the bar: type a task, **Allow** or **Don't**, **Stop**. Use the
+keyboard's microphone to talk. Only your Tailscale account with the code gets in, and the computer stays
+awake. **Stop sharing** ends it.
 
 ## Models
 
 It uses Claude Code if installed, or else Codex. Sign in with `claude auth login` or `codex login`. Their
 own tools stay off. Your plan's limits and terms apply. With `ANTHROPIC_API_KEY` set, Claude Code may bill
-that key.
+that key. With Claude Code, setup lets you pick Fastest, Balanced or Smartest.
 
 No coding agent? Use a key or a local model:
 
@@ -56,12 +78,13 @@ scubadive run "Make a shopping list in the notes app"
 | `--dry-run` | shows actions without doing them |
 | `--log FILE` | records actions; typed text only as a length |
 
-`scubadive run --help` lists the rest. Moving the pointer pauses it.
+`scubadive run --help` lists the rest. Moving the pointer or pressing a key pauses it, and Escape stops
+it even halfway through typing.
 
 ## More
 
 ```sh
-claude mcp add scubadive -- scubadive mcp     # give your coding agent the computer
+claude mcp add scubadive -- scubadive mcp     # give your coding agent the computer, and arrows to draw
 codex mcp add scubadive -- scubadive mcp
 scubadive save standup "Read me today's meetings"
 scubadive run @standup
@@ -76,7 +99,9 @@ Notes are sent to the model, so keep secrets out.
 
 - Text on the screen can trick the model, and the second model too. Your approval is the protection.
 - `risky` partly trusts the model's own judgement.
-- Screenshots are not redacted. Keep private things closed.
+- Password fields the accessibility API reports are blacked out before a screenshot leaves. Other private
+  things are not, so keep them closed.
+- Shortcuts that lock the computer, log out or force-quit are never sent.
 
 ## Tested
 
@@ -89,5 +114,9 @@ the `claude` command.
 | Codex | one task in the test window |
 | Wayland | Sway only, with a scripted model |
 | API keys | mock servers only |
-| Voice | virtual microphone on Linux |
+| Voice | virtual microphone on Linux; the macOS recognizer is untried |
+| Phone | the Tailscale link on macOS; not yet from a real phone |
 | Windows | not run |
+
+Speed on an M5 Pro Mac, from `scubadive doctor`: screenshot 85 ms, JPEG 6 ms, reading 105 controls 200 ms.
+With Claude Code, each action runs as soon as the model has written it.

@@ -1,9 +1,27 @@
 (() => {
+  /**
+   * Finds an element.
+   * @param {string} selector - CSS selector
+   * @param {ParentNode} [root] - where to look
+   * @returns {HTMLElement} the first match
+   */
   const $ = (selector, root = document) => root.querySelector(selector);
+  /**
+   * Waits.
+   * @param {number} ms - how long
+   * @returns {Promise<void>} done
+   */
   const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  /**
+   * Reads a choice.
+   * @param {string} group - selector of the radio buttons
+   * @returns {string} the chosen value
+   */
+  const chosen = (group) => $(`${group} input:checked`).getAttribute("value");
 
   const { repo } = window.SCUBADIVE;
   if (repo) Object.assign($("a[data-repo]"), { href: repo, hidden: false });
+  const download = `${repo}/releases/latest/download`;
 
   document.addEventListener("click", async (event) => {
     const button = event.target.closest(".copy");
@@ -20,6 +38,7 @@
     setTimeout(() => { button.textContent = "Copy"; }, 1800);
   });
 
+  /** @type {Record<string, string[]>} */
   const PROVIDERS = {
     "claude-code": ["claude auth login", ""],
     codex: ["codex login", "--provider codex "],
@@ -31,21 +50,23 @@
     custom: ["export SCUBADIVE_API_KEY=…", "--provider custom --base-url URL --model NAME "],
   };
 
-  /** Shows the install commands for the chosen provider. */
+  /**
+   * Shows the install commands for the chosen provider.
+   */
   function showCommands() {
-    const [key, options] = PROVIDERS[$("#providers input:checked").value];
+    const [key, options] = PROVIDERS[chosen("#providers")];
     $("#commands").textContent = [
-      repo && `git clone ${repo} scubadive && cd scubadive`,
-      "cargo install --path .",
+      `curl -fsSL ${download}/install.sh | sh`,
       key,
       "scubadive doctor",
       `scubadive run ${options}"Make a shopping list"`,
     ].filter(Boolean).join("\n");
   }
+  $("#windows").textContent = `irm ${download}/install.ps1 | iex`;
   showCommands();
-  $("#providers").addEventListener("change", ({ target }) => {
+  $("#providers").addEventListener("change", () => {
     showCommands();
-    window.track("provider_select", { provider: target.value });
+    window.track("provider_select", { provider: chosen("#providers") });
   });
 
   const STEPS = [
@@ -58,9 +79,16 @@
   const demo = $("#demo"), dialog = $("#ask"), frame = $("#target"), pill = $("#pill-text"), result = $("#result");
   let run = 0, step = 0;
 
-  const mode = () => $("#modes input:checked").value;
+  /**
+   * Reads how the demo asks.
+   * @returns {string} each, risky or auto
+   */
+  const mode = () => chosen("#modes");
 
-  /** Draws the orange frame around the control the action would touch. */
+  /**
+   * Frames the control the action would touch.
+   * @param {string} selector - the control
+   */
   function aimAt(selector) {
     const outer = demo.getBoundingClientRect(), box = $(selector).getBoundingClientRect();
     frame.hidden = false;
@@ -70,7 +98,11 @@
     });
   }
 
-  /** Ends the demo with an explanation. */
+  /**
+   * Ends the demo.
+   * @param {string} outcome - how it ended
+   * @param {string} text - the explanation
+   */
   function finish(outcome, text) {
     dialog.hidden = true;
     pill.parentElement.hidden = true;
@@ -81,7 +113,10 @@
     window.track("demo_finish", { outcome, mode: mode() });
   }
 
-  /** Moves to the current step and asks, or acts when this mode does not ask. */
+  /**
+   * Asks about the current step, or performs it.
+   * @returns {Promise<void>} done
+   */
   async function next() {
     const mine = run;
     if (step === STEPS.length) {
@@ -108,14 +143,18 @@
     if (mine === run) act();
   }
 
-  /** Performs the current step in the pretend desktop. */
+  /**
+   * Performs the current step.
+   */
   function act() {
     STEPS[step].run();
     step += 1;
     next();
   }
 
-  /** Puts the pretend desktop back to the start. */
+  /**
+   * Starts the demo again.
+   */
   function restart() {
     run += 1;
     step = 0;

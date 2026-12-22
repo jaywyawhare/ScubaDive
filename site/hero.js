@@ -1,5 +1,5 @@
 (() => {
-  const canvas = document.getElementById("sea");
+  const canvas = document.querySelector("canvas");
   const hero = canvas.parentElement;
   const context = canvas.getContext("2d");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -7,14 +7,34 @@
   const CURSOR = [[-0.26, 0.26], [0.28, 0.062], [0.042, -0.042], [-0.062, -0.28]];
   const COLORS = { water: 0xffe0361c, dot: 0xfffff6f3, cursor: 0xff1a7aff };
   const BUBBLES = [[0, 5], [0.17, 4], [0.3, 7], [0.45, 4], [0.6, 8], [0.74, 5], [0.88, 10]];
+  /**
+   * Keeps a number inside a range.
+   * @param {number} x - the number
+   * @param {number} [low] - smallest result
+   * @param {number} [high] - largest result
+   * @returns {number} the result
+   */
   const clamp = (x, low = 0, high = 1) => Math.min(high, Math.max(low, x));
+  /**
+   * Rises gently from 0 to 1.
+   * @param {number} from - where it starts
+   * @param {number} to - where it ends
+   * @param {number} x - the place
+   * @returns {number} 0 to 1
+   */
   const smooth = (from, to, x) => { const t = clamp((x - from) / (to - from)); return t * t * (3 - 2 * t); };
 
-  let map, noise, scene, frame, last = 0, born = 0, onScreen = true;
+  let map = new Uint8ClampedArray(0), noise = map, frame = 0, last = 0, born = 0, onScreen = true;
+  /** @type {Scene} */
+  let scene;
   const light = { x: 0.86, y: 0.06 };
   const aim = { ...light };
 
-  /** Returns the pixels of an image file. */
+  /**
+   * Loads an image.
+   * @param {string} url - its address
+   * @returns {Promise<Uint8ClampedArray<ArrayBuffer>>} its pixels
+   */
   async function pixels(url) {
     const image = new Image();
     image.src = url;
@@ -24,15 +44,28 @@
     return sheet.getImageData(0, 0, image.width, image.height).data;
   }
 
-  /** Returns smooth random brightness for one point of the water surface. */
+  /**
+   * Computes the brightness of the water surface.
+   * @param {number} x - column
+   * @param {number} y - row
+   * @returns {number} 0 to 1
+   */
   function ripple(x, y) {
+    /**
+     * Reads the noise.
+     * @param {number} i - column
+     * @param {number} j - row
+     * @returns {number} 0 to 1
+     */
     const at = (i, j) => noise[(((j * 7) & 63) * 64 + ((i * 13) & 63)) * 4] / 255;
     const i = Math.floor(x), j = Math.floor(y);
     const u = smooth(0, 1, x - i), v = smooth(0, 1, y - j);
     return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - v) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * v;
   }
 
-  /** Computes everything that only depends on the size of the hero. */
+  /**
+   * Computes everything that only depends on the size of the hero.
+   */
   function layout() {
     const { width, height } = hero.getBoundingClientRect();
     const cell = width * height > 2.2e6 ? 3 : 2;
@@ -67,11 +100,16 @@
         water[y * w + x] = (0.52 * ray * clamp(1 - v * 0.95) ** 1.5 + surface * 0.6 + glow) * clear * shade;
       }
     }
-    scene = { w, h, text, size, scale, left, top, wide, water, image: context.createImageData(w, h) };
-    scene.out = new Uint32Array(scene.image.data.buffer);
+    const image = context.createImageData(w, h);
+    scene = { w, h, text, size, scale, left, top, wide, water, image, out: new Uint32Array(image.data.buffer) };
   }
 
-  /** Tells whether a point of the porthole glass is covered by the cursor. */
+  /**
+   * Tells whether the cursor covers a point of the glass.
+   * @param {number} u - across
+   * @param {number} v - up
+   * @returns {boolean} true if it does
+   */
   function covered(u, v) {
     let inside = false;
     for (let i = 0, j = 3; i < 4; j = i++) {
@@ -81,7 +119,10 @@
     return inside;
   }
 
-  /** Lights the helmet from the pointer and dithers the whole picture. */
+  /**
+   * Lights the helmet and dithers the picture.
+   * @param {number} now - time in ms
+   */
   function draw(now) {
     const { w, h, text, size, scale, left, top, wide, water, out } = scene;
     const power = still.matches ? 1 : smooth(0, 1400, now - born);
@@ -130,7 +171,11 @@
     context.putImageData(scene.image, 0, 0);
   }
 
-  /** Draws the column of air rising beside the helmet. */
+  /**
+   * Draws the air beside the helmet.
+   * @param {number} now - time in ms
+   * @param {number} power - brightness, 0 to 1
+   */
   function bubbles(now, power) {
     const { w, h, out } = scene;
     if (power < 0.5) return;
@@ -149,9 +194,12 @@
     }
   }
 
-  /** Runs the picture while the hero is on screen. */
+  /**
+   * Runs the picture while the hero is on screen.
+   * @param {number} now - time in ms
+   */
   function loop(now) {
-    frame = onScreen && !document.hidden ? requestAnimationFrame(loop) : null;
+    frame = onScreen && !document.hidden ? requestAnimationFrame(loop) : 0;
     if (now - last < 32) return;
     last = now;
     light.x += (aim.x - light.x) * 0.16;
@@ -159,7 +207,10 @@
     draw(now);
   }
 
-  const wake = () => { frame ??= requestAnimationFrame(loop); };
+  /**
+   * Starts the picture again.
+   */
+  const wake = () => { frame ||= requestAnimationFrame(loop); };
 
   hero.addEventListener("pointermove", (event) => {
     const box = canvas.getBoundingClientRect();

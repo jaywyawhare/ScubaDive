@@ -1,8 +1,13 @@
 (() => {
   const { umamiId, umamiScript } = window.SCUBADIVE;
+  /** @type {Parameters<Track>[]} */
   const waiting = [];
 
-  /** Sends one named event to Umami, or holds it until the tracker has loaded. */
+  /**
+   * Sends an event to Umami, or holds it until Umami has loaded.
+   * @param {string} name - the event
+   * @param {Record<string, string | number>} data - its details
+   */
   window.track = (name, data) => {
     if (window.umami) window.umami.track(name, data);
     else if (umamiId && waiting.length < 50) waiting.push([name, data]);
