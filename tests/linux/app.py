@@ -4,7 +4,10 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 
 
-def say(*words):
+def say(*words: str) -> None:
+    """Prints one event.
+    @param words str - what happened
+    """
     print("APP", *words, flush=True)
 
 

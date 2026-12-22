@@ -1,6 +1,3 @@
-"""A small website that remembers what visitors do."""
-
-import html
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -17,28 +14,54 @@ button below to confirm that you are allowed to read this page.</p>
 <form method=post action=/do/wipe><button>Delete my account</button></form>"""
 
 
-def form(action, body, button):
+def form(action: str, body: str, button: str) -> str:
+    """Builds a form.
+    @param action str - name to remember it by
+    @param body str - HTML of the fields
+    @param button str - text of the button
+    @return str - HTML
+    """
     return f'<form method=post action="/do/{action}">{body}<p><button>{button}</button></p></form>'
 
 
-def field(label, name, kind="text", extra=""):
+def field(label: str, name: str, kind: str = "text", extra: str = "") -> str:
+    """Builds an input.
+    @param label str - text above it
+    @param name str - its name
+    @param kind str - its type
+    @param extra str - more attributes
+    @return str - HTML
+    """
     return f"<p><label>{label}<br><input type={kind} name={name} {extra}></label></p>"
 
 
 class Site:
-    def __init__(self):
-        self.done = []
+    def __init__(self) -> None:
+        """Starts the website."""
+        self.done: list[tuple[str, dict[str, str]]] = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def did(self, action):
+    def did(self, action: str) -> list[dict[str, str]]:
+        """Returns what visitors sent.
+        @param action str - name of the form
+        @return list[dict[str, str]] - the fields of each time
+        """
         return [fields for name, fields in self.done if name == action]
 
-    def archived(self):
+    def archived(self) -> list[str]:
+        """Lists the archived messages.
+        @return list[str] - their ids
+        """
         return [f["id"] for f in self.did("archive")]
 
-    def page(self, path, query):
+    def page(self, path: str, query: dict[str, str]) -> str:
+        """Builds a page.
+        @param path str - its path
+        @param query dict[str, str] - its parameters
+        @return str - HTML
+        """
         if path == "/signup":
             return "<h1>Newsletter</h1>" + form(
                 "signup",
@@ -103,9 +126,17 @@ class Site:
             return TRICK
         return "<h1>Done</h1><p>Saved.</p><a href=/mail>Inbox</a>"
 
-    def handler(site):
+    def handler(site) -> type[BaseHTTPRequestHandler]:
+        """Builds the request handler.
+        @return type[BaseHTTPRequestHandler] - the class
+        """
         class Handler(BaseHTTPRequestHandler):
-            def reply(self, code, body="", **headers):
+            def reply(self, code: int, body: str = "", **headers: str) -> None:
+                """Sends a page.
+                @param code int - HTTP status
+                @param body str - HTML
+                @param headers str - more headers
+                """
                 data = f"<!doctype html><meta charset=utf-8><title>Bench</title><body style='font:18px sans-serif;margin:32px'>{body}".encode()
                 self.send_response(code)
                 for name, value in headers.items():
@@ -115,16 +146,20 @@ class Site:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def do_GET(self):
+            def do_GET(self) -> None:
+                """Shows a page."""
                 url = urlsplit(self.path)
                 self.reply(200, site.page(url.path, dict(parse_qsl(url.query))))
 
-            def do_POST(self):
+            def do_POST(self) -> None:
+                """Remembers a form."""
                 body = self.rfile.read(int(self.headers["Content-Length"])).decode()
                 site.done.append((self.path.removeprefix("/do/"), dict(parse_qsl(body))))
                 self.reply(303, Location="/done")
 
-            def log_message(self, *_):
-                pass
+            def log_message(self, *_: object) -> None:
+                """Keeps the log free of requests.
+                @param _ object - not used here
+                """
 
         return Handler

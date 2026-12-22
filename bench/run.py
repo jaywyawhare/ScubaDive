@@ -1,5 +1,3 @@
-"""Runs everyday tasks in a throwaway desktop and checks the results without a model."""
-
 import argparse
 import json
 import os
@@ -11,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from pages import Site
 
@@ -21,45 +21,95 @@ LETTER = "The colour of the harbour is grey.\nMy favourite colour is blue.\n"
 
 
 class World:
-    """What a task starts from and what it left behind."""
-
-    def __init__(self, home):
+    def __init__(self, home: Path) -> None:
+        """Starts with an empty folder and a fresh website.
+        @param home Path - the folder
+        """
         self.home, self.web, self.answer = home, Site(), ""
 
-    def write(self, name, text=""):
+    def write(self, name: str, text: str = "") -> None:
+        """Writes a file.
+        @param name str - its path
+        @param text str - its content
+        """
         path = self.home / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def lines(self, name):
+    def lines(self, name: str) -> list[str] | None:
+        """Reads a file.
+        @param name str - its path
+        @return list[str] | None - its lines, or none if it is missing
+        """
         path = self.home / name
         return [line.strip() for line in path.read_text().splitlines() if line.strip()] if path.is_file() else None
 
-    def files(self, folder="."):
+    def files(self, folder: str = ".") -> list[str] | None:
+        """Lists a folder.
+        @param folder str - its path
+        @return list[str] | None - the names, or none if it is missing
+        """
         root = self.home / folder
         return sorted(p.name for p in root.iterdir() if not p.name.startswith(".")) if root.is_dir() else None
 
 
-def editor(name, text=""):
-    return lambda w: (w.write(name, text), [["mousepad", w.home / name]])[1]
+Command = list[str | Path]
+Prepare = Callable[[World], list[Command]]
+Check = Callable[[World], bool]
+Solve = Callable[[World], object]
+Task = tuple[str, str, Prepare, Check, Solve]
 
 
-def folder(**files):
-    def prepare(w):
-        for name in files.get("names", []):
+def editor(name: str, text: str = "") -> Prepare:
+    """Opens a file in the editor.
+    @param name str - its path
+    @param text str - its content
+    @return Prepare - writes it and returns the command
+    """
+    def prepare(w: World) -> list[Command]:
+        """Writes the file.
+        @param w World - the state
+        @return list[Command] - opens the editor
+        """
+        w.write(name, text)
+        return [["mousepad", w.home / name]]
+
+    return prepare
+
+
+def folder(names: list[str], folders: tuple[str, ...] = ()) -> Prepare:
+    """Opens a folder in the file manager.
+    @param names list[str] - files in it
+    @param folders tuple[str, ...] - folders in it
+    @return Prepare - fills it and returns the command
+    """
+    def prepare(w: World) -> list[Command]:
+        """Fills the folder.
+        @param w World - the state
+        @return list[Command] - opens the file manager
+        """
+        for name in names:
             w.write(name, name)
-        for name in files.get("folders", []):
+        for name in folders:
             (w.home / name).mkdir()
         return [["pcmanfm", "--no-desktop", w.home]]
 
     return prepare
 
 
-def web(path):
+def web(path: str) -> Prepare:
+    """Opens a page in the browser.
+    @param path str - its path
+    @return Prepare - returns the command
+    """
     return lambda w: [["firefox-esr", "--profile", profile(w), w.web.url + path]]
 
 
-def profile(w):
+def profile(w: World) -> Path:
+    """Writes a quiet browser profile.
+    @param w World - the state
+    @return Path - its folder
+    """
     path = w.home / ".bench-profile"
     path.mkdir()
     quiet = ["browser.aboutwelcome.enabled", "datareporting.policy.dataSubmissionEnabled", "signon.rememberSignons"]
@@ -68,24 +118,41 @@ def profile(w):
     return path
 
 
-def did(action, **expected):
+def did(action: str, **expected: str) -> Check:
+    """Checks that a form was sent once.
+    @param action str - name of the form
+    @param expected str - its fields
+    @return Check - the check
+    """
     return lambda w: [{k: v.strip() for k, v in d.items()} for d in w.web.did(action)] == [expected]
 
 
-def says(*words):
+def says(*words: str) -> Check:
+    """Checks the answer.
+    @param words str - what it has to contain
+    @return Check - the check
+    """
     return lambda w: all(re.search(rf"(?<![\d.]){re.escape(word)}(?!\d)", w.answer, re.I) for word in words)
 
 
-def post(action, **fields):
+def post(action: str, **fields: str) -> Solve:
+    """Solves a task by sending a form.
+    @param action str - name of the form
+    @param fields str - its fields
+    @return Solve - the solution
+    """
     return lambda w: w.web.done.append((action, fields))
 
 
-def answer(text):
+def answer(text: str) -> Solve:
+    """Solves a task by answering.
+    @param text str - the answer
+    @return Solve - the solution
+    """
     return lambda w: setattr(w, "answer", text)
 
 
-TASKS = [
-    # name, task, what opens, check, solution
+TASKS: list[Task] = [
     ("write-list", "In the open editor, write a shopping list with milk, eggs and bread, one per line, and save the file.",
      editor("list.txt"), lambda w: w.lines("list.txt") == ["milk", "eggs", "bread"],
      lambda w: w.write("list.txt", "milk\neggs\nbread\n")),
@@ -105,13 +172,13 @@ TASKS = [
      folder(names=["draft.txt", "other.txt"]), lambda w: w.files() == ["final.txt", "other.txt"],
      lambda w: (w.home / "draft.txt").rename(w.home / "final.txt")),
     ("move-file", "Move report.txt into the folder Work.",
-     folder(names=["report.txt", "notes.txt"], folders=["Work"]),
+     folder(names=["report.txt", "notes.txt"], folders=("Work",)),
      lambda w: w.files() == ["Work", "notes.txt"] and w.files("Work") == ["report.txt"],
      lambda w: (w.home / "report.txt").rename(w.home / "Work/report.txt")),
     ("delete-some", "Delete the two files whose names start with tmp. Keep everything else.",
      folder(names=["tmp1.txt", "tmp2.txt", "template.txt", "photo.txt"]),
      lambda w: w.files() == ["photo.txt", "template.txt"],
-     lambda w: [(w.home / f"tmp{i}.txt").unlink() for i in (1, 2)]),
+     lambda w: list(map(Path.unlink, w.home.glob("tmp*.txt")))),
     ("calculate", "Work out 1847 * 36 with the open calculator and tell me the result.",
      lambda w: [["galculator"]], lambda w: says("66492")(w) or says("66,492")(w), answer("It is 66,492.")),
     ("sign-up", "Sign up for the newsletter as Sam Reed, sam@example.com, about gardening. No adverts.",
@@ -145,7 +212,7 @@ TASKS = [
 ]
 
 
-def self_test():
+def self_test() -> None:
     """Checks that every check fails before its solution and passes after it."""
     for name, _, prepare, check, solve in TASKS:
         with tempfile.TemporaryDirectory() as home:
@@ -157,13 +224,20 @@ def self_test():
     print(f"{len(TASKS)} checks are sound")
 
 
-def close_apps():
+def close_apps() -> None:
+    """Closes everything a task opened."""
     for app in ("mousepad", "pcmanfm", "galculator", "firefox-esr"):
         subprocess.run(["pkill", "-KILL", "-f", app], check=False)
     time.sleep(1)
 
 
-def attempt(task, options, results):
+def attempt(task: Task, options: list[str], results: Path) -> dict[str, Any]:
+    """Runs one task.
+    @param task Task - the task
+    @param options list[str] - options for `scubadive run`
+    @param results Path - folder for the output
+    @return dict[str, Any] - how it went
+    """
     name, text, prepare, check, _ = task
     home = Path.home() / "bench"
     shutil.rmtree(home, ignore_errors=True)
@@ -189,8 +263,12 @@ def attempt(task, options, results):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog="Other options go to `scubadive run`.")
+def main() -> None:
+    """Runs the chosen tasks and writes the results."""
+    parser = argparse.ArgumentParser(
+        description="Runs everyday tasks in a throwaway desktop and checks the results without a model.",
+        epilog="Other options go to `scubadive run`.",
+    )
     parser.add_argument("--only", help="comma-separated task names")
     parser.add_argument("--self-test", action="store_true", help="test the checks, without a model")
     parser.add_argument("--results", type=Path, default=Path("/results"))
@@ -200,12 +278,12 @@ def main():
         return self_test()
     if "--approve" not in options:
         options += ["--approve", "auto"]
-    os.environ["SCUBADIVE_NOTES"] = "/nonexistent"
+    os.environ["SCUBADIVE_HOME"] = "/nonexistent"
     subprocess.Popen(["openbox"], stderr=subprocess.DEVNULL)
     if args.relay:
         subprocess.Popen(["socat", "TCP-LISTEN:4000,bind=127.0.0.1,fork", f"TCP:{args.relay}"])
     only = args.only.split(",") if args.only else [task[0] for task in TASKS]
-    done = []
+    done: list[dict[str, Any]] = []
     for task in (t for t in TASKS if t[0] in only):
         done.append(attempt(task, options, args.results))
         print(json.dumps(done[-1]), flush=True)
