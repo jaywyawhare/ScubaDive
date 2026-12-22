@@ -1,10 +1,10 @@
 #!/bin/sh
-# Installs ScubaDive for this user, after checking the download.
 set -eu
 from="${SCUBADIVE_RELEASE:-https://github.com/@REPOSITORY@/releases/latest/download}"
 case "$(uname -s)-$(uname -m)" in
   Darwin-*) name=scubadive-macos.tar.gz ;;
   Linux-x86_64) name=scubadive-linux-x64.tar.gz ;;
+  Linux-aarch64|Linux-arm64) name=scubadive-linux-arm64.tar.gz ;;
   *) echo "No download for this system. Build it with cargo instead." >&2; exit 1 ;;
 esac
 work=$(mktemp -d)
