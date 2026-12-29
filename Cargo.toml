@@ -45,7 +45,7 @@ objc2-speech = { version = "0.3", default-features = false, features = ["SFSpeec
 winit = { version = "0.30", default-features = false }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-tray-icon = { version = "0.28", default-features = false }
+tray-icon = { version = "0.29", default-features = false }
 
 [lints.rust]
 unreachable_pub = "warn"
